@@ -20,6 +20,48 @@ final class DropackUITests: XCTestCase {
     }
     override func tearDownWithError() throws { app?.terminate(); app = nil }
 
+    func testOnboardingNavigationAndCompletionSurviveRelaunch() {
+        let arguments = app.launchArguments + ["-dropack-test-onboarding", "YES"]
+
+        for skip in [true, false] {
+            app.launchArguments = arguments + ["-dropack.didCompleteOnboarding", "NO"]
+            app.launch()
+            let home = app.buttons["sendPhotosButton"]
+            let next = app.buttons["onboarding.next"]
+            let back = app.buttons["onboarding.back"]
+            XCTAssertTrue(next.waitForExistence(timeout: 15))
+            XCTAssertFalse(home.exists)
+            XCTAssertFalse(back.exists)
+            if skip {
+                app.buttons["onboarding.skip"].tap()
+            } else {
+                capture("Onboarding-Start")
+                next.tap()
+                XCTAssertTrue(back.waitForExistence(timeout: 5))
+                capture("Onboarding-Share")
+                back.tap()
+                let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: back)
+                XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
+                next.tap()
+                XCTAssertTrue(back.waitForExistence(timeout: 5))
+                next.tap()
+                let finish = app.buttons["onboarding.finish"]
+                XCTAssertTrue(finish.waitForExistence(timeout: 5))
+                capture("Onboarding-Finish")
+                finish.tap()
+            }
+            XCTAssertTrue(home.waitForExistence(timeout: 5))
+            app.terminate()
+
+            // Remove the argument override and check the persisted preference.
+            app.launchArguments = arguments
+            app.launch()
+            XCTAssertTrue(app.buttons["sendPhotosButton"].waitForExistence(timeout: 15))
+            XCTAssertFalse(app.buttons["onboarding.next"].exists)
+            app.terminate()
+        }
+    }
+
     /// Establishes permission through the same system prompt as the app. iOS 26
     /// may ignore a legacy simctl Photos grant until this real user response.
     func testAuthorizePhotosForDedicatedQAThroughSystemPrompt() throws {
@@ -41,6 +83,7 @@ final class DropackUITests: XCTestCase {
     }
 
     func testHomeSendUsesNativeSourceChoiceAndCancelsAtHome() {
+        app.launchArguments += ["-dropack.didCompleteOnboarding", "YES"]
         app.launch()
         XCTAssertTrue(app.buttons["sendPhotosButton"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons["importPackageButton"].exists)
@@ -65,6 +108,7 @@ final class DropackUITests: XCTestCase {
     }
 
     func testReceiveOpensFilesWithoutAnIntermediatePage() {
+        app.launchArguments += ["-dropack.didCompleteOnboarding", "YES"]
         app.launch()
         XCTAssertTrue(app.buttons["importPackageButton"].waitForExistence(timeout: 15))
         app.buttons["importPackageButton"].tap()
@@ -79,6 +123,7 @@ final class DropackUITests: XCTestCase {
     }
 
     func testPhotoSelectionGoesToAlbumAndSharingIsInNavigationBar() {
+        app.launchArguments += ["-dropack.didCompleteOnboarding", "YES"]
         app.launch()
         XCTAssertTrue(app.buttons["sendPhotosButton"].waitForExistence(timeout: 15))
         app.buttons["sendPhotosButton"].tap()

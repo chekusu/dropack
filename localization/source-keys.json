@@ -102,6 +102,12 @@
   "一次最多选择 124,999 项照片或视频。请分成几个照片包发送。": [
     "Dropack/Core/PackageModels.swift"
   ],
+  "一次隔空投送": [
+    "Dropack/UI/DropackOnboardingView.swift"
+  ],
+  "上一步": [
+    "Dropack/UI/DropackOnboardingView.swift"
+  ],
   "上次保存时应用中断。请先在相册核对“不确定”文件，避免重复导入。": [
     "Dropack/Services/ImportController.swift"
   ],
@@ -125,6 +131,9 @@
   ],
   "从 iCloud 下载": [
     "Dropack/Services/PhotoPackageService.swift"
+  ],
+  "从「照片」或「文件」挑选照片和视频，在设备上打包成一本相册。": [
+    "Dropack/UI/DropackOnboardingView.swift"
   ],
   "从哪里选择": [
     "Dropack/UI/SendSourceSheet.swift"
@@ -164,6 +173,9 @@
   ],
   "允许完整访问以关联相册": [
     "Dropack/UI/ShareAlbumViews.swift"
+  ],
+  "先预览，再保存": [
+    "Dropack/UI/DropackOnboardingView.swift"
   ],
   "关于": [
     "Dropack/UI/SettingsView.swift"
@@ -448,6 +460,9 @@
   "开发版本": [
     "Dropack/UI/SettingsView.swift"
   ],
+  "开始使用": [
+    "Dropack/UI/DropackOnboardingView.swift"
+  ],
   "开始保存到相册": [
     "Dropack/UI/ContentView.swift"
   ],
@@ -533,6 +548,9 @@
   "打开所选文件": [
     "Dropack/UI/ContentView.swift"
   ],
+  "打开收到的相册，预览照片和视频，再决定是否同步到「照片」。": [
+    "Dropack/UI/DropackOnboardingView.swift"
+  ],
   "打开文件": [
     "Dropack/UI/ContentView.swift"
   ],
@@ -553,6 +571,9 @@
   ],
   "把 U 盘或读卡器接上 iPhone，在选择素材页点左上角的来源图标，切换到“文件 / U 盘”，然后在系统“浏览”的位置列表中找到它。可选择素材文件夹、单个视频或照片，也可选择照片包或 ZIP。原文件会保留。": [
     "Dropack/UI/HelpView.swift"
+  ],
+  "把回忆装进相册": [
+    "Dropack/UI/DropackOnboardingView.swift"
   ],
   "支持 .dropack 照片包、普通未加密 ZIP、单个照片或视频与文件夹。不支持加密或分卷 ZIP，也不会为不兼容的视频转码。照片与视频能否保存取决于 iOS 相册支持的格式。Dropack 自己生成的照片包会携带配对信息；普通 ZIP 中同名的 JPG 和 MOV 不会自动视为 Live Photo。": [
     "Dropack/UI/HelpView.swift"
@@ -947,6 +968,9 @@
   "生成照片包清单": [
     "Dropack/Services/PhotoPackageService.swift"
   ],
+  "用隔空投送分享整本相册。对方可以在 Dropack 中打开它。": [
+    "Dropack/UI/DropackOnboardingView.swift"
+  ],
   "目录记录不完整。": [
     "Dropack/Services/MediaSourceService.swift"
   ],
@@ -1004,6 +1028,9 @@
   "空间与格式": [
     "Dropack/UI/HelpView.swift"
   ],
+  "第 %@ 页，共 %@ 页": [
+    "Dropack/UI/DropackOnboardingView.swift"
+  ],
   "等待下一项": [
     "Dropack/Services/ImportController.swift"
   ],
@@ -1043,6 +1070,9 @@
   ],
   "系统相册更新失败：%@": [
     "Dropack/Services/SystemAlbumService.swift"
+  ],
+  "继续": [
+    "Dropack/UI/DropackOnboardingView.swift"
   ],
   "继续上次": [
     "Dropack/UI/ContentView.swift"
@@ -1192,6 +1222,9 @@
   "跟随系统": [
     "Dropack/UI/SettingsView.swift",
     "Dropack/UI/SettingsView.swift"
+  ],
+  "跳过": [
+    "Dropack/UI/DropackOnboardingView.swift"
   ],
   "还没有分享相册": [
     "Dropack/UI/ShareAlbumViews.swift"
