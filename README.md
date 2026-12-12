@@ -6,7 +6,7 @@
 
 A native iPhone and iPad app for packaging original photos and videos, sharing them through the iOS share sheet, and saving received media to Photos with progress and recovery.
 
-[Website](https://dropack.app) · [Join TestFlight](https://testflight.apple.com/join/yjrwM4vT) · [简体中文](README.zh-CN.md) · [Website source](https://github.com/chekusu/dropack.app)
+[Download on the App Store](https://apps.apple.com/app/id6822189862) · [Website](https://dropack.app) · [Join TestFlight](https://testflight.apple.com/join/yjrwM4vT) · [简体中文](README.zh-CN.md) · [Website source](https://github.com/chekusu/dropack.app)
 
 ## What it does
 
