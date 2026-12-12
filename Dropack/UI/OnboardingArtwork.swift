@@ -70,39 +70,56 @@ private struct PaperScene: View {
             FlightTrail(destination: planeCenter, phase: time)
                 .opacity(1 - launch)
 
-            ZStack {
-                envelope("Back")
-                printStack
-                envelope("Flap")
-                    .rotation3DEffect(.degrees(-89 * (1 - packed)), axis: (1, 0, 0),
-                                      anchor: UnitPoint(x: 0.5, y: 0.09), perspective: 0.45)
-                    .opacity(max(0, packed * 4 - 3))
-                envelope("Front")
-                Image("OnboardingCheck")
-                    .resizable()
-                    .frame(width: 80, height: 80)
-                    .shadow(color: .black.opacity(0.18), radius: 6, y: 6)
-                    .scaleEffect(max(0.01, min(1, (preview - 0.55) * 2.4)))
-                    .opacity(preview)
-                    .rotation3DEffect(.degrees(85 * (1 - preview) + 5 * sway), axis: (0, 1, 0))
-                    .offset(x: 84, y: 85)
-            }
-            .rotation3DEffect(.degrees(4 * sway - 13 * sin(progress * .pi)), axis: (0, 1, 0), perspective: 0.54)
-            .offset(y: bob)
-
-            PaperPlane(bank: 0.59 + 0.12 * sway + 0.24 * sin(.pi * flight))
-                .frame(width: 124, height: 124)
-                .scaleEffect(0.61 + 1.21 * flight)
-                .rotationEffect(.degrees(-32 + 3 * sway - 14 * sin(.pi * flight)))
-                .shadow(color: .black.opacity(0.14), radius: 5 + 6 * flight, y: 6 + 8 * flight)
-                .position(planeCenter)
-                .opacity(1 - launch)
+            album
+            airplane
 
             glint(22, x: 62, y: 83, color: .orange)
             glint(26, x: 338, y: 273, color: .orange)
             glint(11, x: 355, y: 251, color: .orange)
             glint(14, x: 49, y: 296, color: .mint)
         }
+    }
+
+    private var album: some View {
+        let rotation: CGFloat = 4 * sway - 13 * sin(progress * CGFloat.pi)
+        return ZStack {
+            envelope("Back")
+            printStack
+            envelope("Flap")
+                .rotation3DEffect(.degrees(-89 * (1 - packed)), axis: (1, 0, 0),
+                                  anchor: UnitPoint(x: 0.5, y: 0.09), perspective: 0.45)
+                .opacity(max(0, packed * 4 - 3))
+            envelope("Front")
+            checkmark
+        }
+        .rotation3DEffect(.degrees(Double(rotation)), axis: (0, 1, 0), perspective: 0.54)
+        .offset(y: bob)
+    }
+
+    private var checkmark: some View {
+        let scale: CGFloat = max(0.01, min(1, (preview - 0.55) * 2.4))
+        let rotation: CGFloat = 85 * (1 - preview) + 5 * sway
+        return Image("OnboardingCheck")
+            .resizable()
+            .frame(width: 80, height: 80)
+            .shadow(color: .black.opacity(0.18), radius: 6, y: 6)
+            .scaleEffect(scale)
+            .opacity(preview)
+            .rotation3DEffect(.degrees(Double(rotation)), axis: (0, 1, 0))
+            .offset(x: 84, y: 85)
+    }
+
+    private var airplane: some View {
+        let turn: CGFloat = sin(CGFloat.pi * flight)
+        let bank: CGFloat = 0.59 + 0.12 * sway + 0.24 * turn
+        let heading: CGFloat = -32 + 3 * sway - 14 * turn
+        return PaperPlane(bank: bank)
+            .frame(width: 124, height: 124)
+            .scaleEffect(0.61 + 1.21 * flight)
+            .rotationEffect(.degrees(Double(heading)))
+            .shadow(color: .black.opacity(0.14), radius: 5 + 6 * flight, y: 6 + 8 * flight)
+            .position(planeCenter)
+            .opacity(1 - launch)
     }
 
     private func envelope(_ layer: String) -> some View {
