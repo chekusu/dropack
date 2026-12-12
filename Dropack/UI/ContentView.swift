@@ -32,6 +32,8 @@ struct ContentView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.requestReview) private var requestReview
     @AppStorage(ReviewPromptPolicy.lastRequestedVersionKey) private var lastReviewPromptVersion = ""
+    @AppStorage("dropack.didCompleteOnboarding") private var didCompleteOnboarding = false
+    @State private var enteredApp = false
     @State private var path: [WorkflowRoute] = []
     @State private var activeSheet: DropackSheet?
     @State private var pendingSendSource: SendSourceChoice?
@@ -358,7 +360,41 @@ struct ContentView: View {
         }
     }
 
+    private var hasRestoredWork: Bool {
+        controller.hasSavedImports || controller.requiresReset ||
+        package.job != nil || !package.library.isEmpty || package.requiresReset
+    }
+
+    private var shouldOfferOnboarding: Bool {
+        guard !enteredApp, !didCompleteOnboarding, !inbox.isTestMode,
+              inbox.sources.isEmpty, inbox.activityRequest == nil, inbox.albumNavigationRequest == nil
+        else { return false }
+#if DEBUG
+        // QA simulators can retain albums from previous integration tests.
+        if ProcessInfo.processInfo.arguments.contains("-dropack-test-onboarding") { return true }
+#endif
+        return !hasRestoredWork
+    }
+
     var body: some View {
+        if !shouldOfferOnboarding {
+            // Keep this route after the inbox consumes a URL or the last album is removed.
+            appContent.onAppear {
+                enteredApp = true
+                if hasRestoredWork && !didCompleteOnboarding { didCompleteOnboarding = true }
+            }
+        } else if package.isBusy {
+            // The sent library is restored asynchronously at launch.
+            RelayTheme.background.ignoresSafeArea().overlay { ProgressView() }
+        } else {
+            DropackOnboardingView {
+                didCompleteOnboarding = true
+                enteredApp = true
+            }
+        }
+    }
+
+    private var appContent: some View {
         lifecycleContent
         .onChange(of: controller.isBusy) { _, busy in
             if !busy { importPauseRequested = false; refreshAvailableSpace(); resumePendingOpen(); openIncomingWhenReady(); openAlbumLinkWhenReady() }

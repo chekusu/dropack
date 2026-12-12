@@ -1,6 +1,8 @@
 # Published assets
 
-The four PNG files in `Dropack/Assets.xcassets` are Dropack's app icon, wordmark, and send/receive illustrations. They were created for this project using image-generation and production tools and are included under the repository's MIT license to the extent of CHEKUSU's rights. Trademark rights are not granted by the license; forks should identify themselves clearly.
+The original four PNG files in `Dropack/Assets.xcassets` are Dropack's app icon, wordmark, and send/receive illustrations. They were created for this project using image-generation and production tools and are included under the repository's MIT license to the extent of CHEKUSU's rights. Trademark rights are not granted by the license; forks should identify themselves clearly.
+
+The seven Onboarding imagesets contain original Blender renders by Codex for Dropack. The three paper prints use a generated illustration of a balloon, Mount Fuji and a lighthouse. The envelope, logo seal and checkmark were modeled for the app. These assets share the license and trademark terms above.
 
 This source distribution contains no personal photo library, avatar reference photos, voice recordings, promotional films, or device screenshots. Private production and test media are not required to build the app.
 

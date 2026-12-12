@@ -75,6 +75,8 @@ final class ImportController: ObservableObject {
         restoreJob()
     }
 
+    var hasSavedImports: Bool { job != nil || !library.isEmpty || !oneTimeImports.isEmpty }
+
     var previouslySavedCount: Int {
         job?.items.filter { $0.state == .saved && $0.alreadyImported == true }.count ?? 0
     }

@@ -21,7 +21,8 @@ final class SettingsUITests: XCTestCase {
 
     func testSettingsLanguageThemeAndVersionStayOnTheirOwnRoute() {
         // Do not pin preferences in NSArgumentDomain while testing live changes.
-        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                               "-dropack.didCompleteOnboarding", "YES"]
         app.launch()
         XCTAssertTrue(app.buttons["settingsButton"].waitForExistence(timeout: 20))
         app.buttons["settingsButton"].tap()
@@ -74,7 +75,8 @@ final class SettingsUITests: XCTestCase {
     func testLiveRTLToSystemLanguageKeepsSettingsReadableAfterThemeChange() {
         // Keep preferences writable: an NSArgumentDomain language override would
         // mask real user changes and never exercise the retained native Form.
-        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                               "-dropack.didCompleteOnboarding", "YES"]
         app.launch()
         XCTAssertTrue(app.buttons["settingsButton"].waitForExistence(timeout: 20))
         app.buttons["settingsButton"].tap()
@@ -144,7 +146,8 @@ final class SettingsUITests: XCTestCase {
         ]
         for (code, send, settings) in languages {
             app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
-                                   "-dropack.language", code, "-dropack.appearance", "light"]
+                                   "-dropack.language", code, "-dropack.appearance", "light",
+                                   "-dropack.didCompleteOnboarding", "YES"]
             app.launch()
             XCTAssertTrue(app.buttons["sendPhotosButton"].waitForExistence(timeout: 20), code)
             XCTAssertTrue(app.buttons["sendPhotosButton"].label.contains(send), "\(code): \(app.buttons["sendPhotosButton"].label)")
