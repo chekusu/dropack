@@ -4,7 +4,7 @@
 
 原生 iPhone / iPad 应用：把原始照片和视频打成包，通过系统分享菜单发送；收到后，有进度、可恢复地逐项存入系统相册。
 
-[官网](https://dropack.app) · [加入 TestFlight](https://testflight.apple.com/join/yjrwM4vT) · [English](README.md) · [官网源码](https://github.com/chekusu/dropack.app)
+[在 App Store 下载](https://apps.apple.com/app/id6822189862) · [官网](https://dropack.app) · [加入 TestFlight](https://testflight.apple.com/join/yjrwM4vT) · [English](README.md) · [官网源码](https://github.com/chekusu/dropack.app)
 
 ## 功能
 
