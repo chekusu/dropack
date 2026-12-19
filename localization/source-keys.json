@@ -376,6 +376,9 @@
   "已保存全部 %@ 个文件。": [
     "Dropack/Services/ImportController.swift"
   ],
+  "已保存所选的 %@ 个文件。": [
+    "Dropack/Services/ImportController.swift"
+  ],
   "已保存的照片和视频仍在系统相册中。": [
     "Dropack/UI/ContentView.swift"
   ],
@@ -430,6 +433,9 @@
     "Dropack/UI/PackageTaskBanner.swift",
     "Dropack/UI/PackageTaskBanner.swift"
   ],
+  "已找到 %@ 项": [
+    "Dropack/UI/ImportScanningView.swift"
+  ],
   "已暂停": [
     "Dropack/UI/PackageTaskBanner.swift",
     "Dropack/UI/PackageLibraryViews.swift",
@@ -452,6 +458,9 @@
     "Dropack/Services/ImportController.swift"
   ],
   "已确认保存的内容会跳过；暂停后可继续。": [
+    "Dropack/UI/ShareAlbumViews.swift"
+  ],
+  "已选 %@ 项": [
     "Dropack/UI/ShareAlbumViews.swift"
   ],
   "开发测试模式 · 使用真实导入流程": [
@@ -739,6 +748,9 @@
   ],
   "未能打开文件": [
     "Dropack/UI/ContentView.swift"
+  ],
+  "未选择": [
+    "Dropack/UI/ShareAlbumViews.swift"
   ],
   "本机处理，无需账号": [
     "Dropack/UI/ContentView.swift"
@@ -1294,6 +1306,9 @@
     "Dropack/Core/CheckpointStore.swift"
   ],
   "连续": [
+    "Dropack/UI/ShareAlbumViews.swift"
+  ],
+  "选择": [
     "Dropack/UI/ShareAlbumViews.swift"
   ],
   "选择照片、视频或压缩包，保存到系统相册。": [

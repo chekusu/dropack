@@ -101,7 +101,7 @@ final class TransferLiveActivityBridge: ObservableObject {
                 || (!importer.isBusy && (job.failedCount > 0 || job.uncertainCount > 0)) { stage = .failed }
             else { stage = running ? .running : .paused }
             coordinator.receive(jobID: job.id, kind: .importing,
-                state: .init(completed: job.savedCount, total: job.items.count, stage: stage),
+                state: .init(completed: job.savedCount, total: job.chosenCount, stage: stage),
                 isWorking: running)
         }
     }

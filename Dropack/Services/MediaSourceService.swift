@@ -77,6 +77,10 @@ actor MediaSourceService {
     private var indexedZipURL: URL?
     private var indexedZipFingerprint: SourceFingerprint?
     private var indexedZipEntries: [Entry] = []
+    /// Capture dates by folder item ID (path, size and modification time), so a
+    /// rescan before each run does not reopen every original on a slow drive.
+    private var captureDates: [String: Date?] = [:]
+    private static let captureDateReaders = 4
 
     func prepareMedia(item: ImportItem, sourceURL: URL, kind: SourceKind,
                       verificationProgress: @escaping @Sendable (Double) -> Void = { _ in },
@@ -110,8 +114,11 @@ actor MediaSourceService {
         if let paired = prepared.pairedVideoURL { await cleanup(paired) }
     }
 
+    /// `found` receives folder items in batches while the folder is still being
+    /// listed, so the UI can show them before capture dates and sorting finish.
     func scan(url: URL, kind: SourceKind,
-              progress: @escaping @Sendable (Int) -> Void) async throws -> SourceScan {
+              progress: @escaping @Sendable (Int) -> Void,
+              found: @escaping @Sendable ([ImportItem]) -> Void = { _ in }) async throws -> SourceScan {
         try Task.checkCancellation()
         let started = ProcessInfo.processInfo.systemUptime
         logger.info("Source scan started: \(kind.rawValue, privacy: .public)")
@@ -126,7 +133,7 @@ actor MediaSourceService {
             }
         case .folder:
             let contents = try withCoordinatedRead(url: url) { coordinatedURL in
-                try self.scanFolderEntries(url: coordinatedURL, progress: progress)
+                try self.scanFolderEntries(url: coordinatedURL, progress: progress, found: found)
             }
             // Release the directory accessor before separately coordinating its child.
             // File providers must not wait on a second coordinator nested under the first.
@@ -162,21 +169,49 @@ actor MediaSourceService {
         // actual Dropack document type becomes a received shared album.
         result.isSharedAlbum = kind == .zip && url.pathExtension.lowercased() == "dropack"
             && result.hasValidatedPackageManifest
-        if kind != .zip {
-            for index in result.items.indices where result.items[index].creationDate == nil {
-                let file = kind == .folder ? url.appendingPathComponent(result.items[index].relativePath) : url
-                result.items[index].creationDate = await MediaCaptureDate.read(file, kind: result.items[index].kind)
-            }
-        }
-        result.items.sort {
-            let a = $0.creationDate ?? $0.modifiedAt ?? .distantPast
-            let b = $1.creationDate ?? $1.modifiedAt ?? .distantPast
-            return a == b ? $0.relativePath < $1.relativePath : a < b
-        }
+        if kind != .zip { try await readCaptureDates(&result.items, url: url, kind: kind) }
+        result.items.sort(by: ImportItem.capturedBefore)
         if kind == .zip, let fingerprint = result.fingerprint {
             scannedZipFingerprints[url.absoluteString] = fingerprint
         }
         return result
+    }
+
+    /// Only metadata is read, a few files at a time: on a USB drive or camera the
+    /// wait for each file dominates, not the bytes. Known items reuse their date.
+    private func readCaptureDates(_ items: inout [ImportItem], url: URL, kind: SourceKind) async throws {
+        var missing: [(index: Int, file: URL, kind: MediaKind)] = []
+        for index in items.indices where items[index].creationDate == nil {
+            let key = items[index].id
+            if kind == .folder, let cached = captureDates[key] {
+                items[index].creationDate = cached
+                continue
+            }
+            let file = kind == .folder ? url.appendingPathComponent(items[index].relativePath) : url
+            missing.append((index, file, items[index].kind))
+        }
+        guard !missing.isEmpty else { return }
+        let dates = try await withThrowingTaskGroup(of: (Int, Date?).self) { group in
+            var next = 0
+            var dates: [Int: Date?] = [:]
+            while next < missing.count || !group.isEmpty {
+                while next < missing.count, next - dates.count < Self.captureDateReaders {
+                    let file = missing[next]
+                    next += 1
+                    group.addTask {
+                        try Task.checkCancellation()
+                        return (file.index, await MediaCaptureDate.read(file.file, kind: file.kind))
+                    }
+                }
+                guard let read = try await group.next() else { break }
+                dates[read.0] = read.1
+            }
+            return dates
+        }
+        for (index, date) in dates {
+            items[index].creationDate = date
+            if kind == .folder { captureDates[items[index].id] = date }
+        }
     }
 
     /// File-provider bookmark creation may block while the provider responds.
@@ -259,6 +294,26 @@ actor MediaSourceService {
         }
         guard count == item.byteCount, crc == item.checksum else { throw MediaSourceError.corruptItem(item.relativePath) }
         return digest.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Camera-made preview JPEGs for a folder video, best first. Missing, linked
+    /// or oversized files are left out; only attributes are read here.
+    func cameraPreviews(item: ImportItem, source: URL, kind: SourceKind) -> (beforeFrame: [URL], afterFrame: [URL]) {
+        guard kind == .folder, item.kind == .video, item.previewPath == nil else { return ([], []) }
+        let candidates = MediaPolicy.cameraPreviewCandidates(forVideo: item.relativePath)
+        return (existingPreviews(candidates.beforeFrame, root: source),
+                existingPreviews(candidates.afterFrame, root: source))
+    }
+
+    private func existingPreviews(_ paths: [String], root: URL) -> [URL] {
+        paths.compactMap { path in
+            let preview = ImportItem(id: path, relativePath: path, kind: .photo, byteCount: 0)
+            guard let child = try? folderItemURL(item: preview, root: root),
+                  let values = try? child.resourceValues(forKeys: [.fileSizeKey, .isSymbolicLinkKey, .isRegularFileKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true,
+                  (values.fileSize ?? Int.max) <= 1024 * 1024 else { return nil }
+            return child
+        }
     }
 
     /// Preview extraction is isolated from resumable import staging. Large ZIP
@@ -520,7 +575,8 @@ actor MediaSourceService {
         catch { throw MediaSourceError.invalidArchive("照片包清单格式不正确。") }
     }
 
-    private func scanFolderEntries(url: URL, progress: @Sendable (Int) -> Void) throws
+    private func scanFolderEntries(url: URL, progress: @Sendable (Int) -> Void,
+                                   found: @Sendable ([ImportItem]) -> Void) throws
         -> (scan: SourceScan, manifestURL: URL?) {
         try validateFolderRoot(url)
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey,
@@ -533,7 +589,9 @@ actor MediaSourceService {
             }) else { throw MediaSourceError.sourceUnavailable("") }
         let rootPrefix = url.standardizedFileURL.path.hasSuffix("/")
             ? url.standardizedFileURL.path : url.standardizedFileURL.path + "/"
+        let rootName = url.standardizedFileURL.lastPathComponent
         var items: [ImportItem] = []
+        var reported = 0
         var ignored = 0
         var manifestURL: URL?
         var visited = 0
@@ -561,7 +619,15 @@ actor MediaSourceService {
                 if values.isDirectory != true { ignored += 1 }
                 continue
             }
-            if values.isDirectory == true { continue }
+            if values.isDirectory == true {
+                // Sony THMBNL/SUB hold a preview JPEG and a proxy for each clip.
+                if MediaPolicy.isCameraSidecar(rootName + "/" + relativePath + "/_") { enumerator.skipDescendants() }
+                continue
+            }
+            if MediaPolicy.isCameraSidecar(rootName + "/" + relativePath) {
+                ignored += 1
+                continue
+            }
             if relativePath == PhotoPackageManifest.filename, values.isRegularFile == true {
                 manifestURL = child
                 continue
@@ -575,11 +641,14 @@ actor MediaSourceService {
             items.append(ImportItem(
                 id: stableID(["folder", relativePath, String(size), dateKey(modifiedAt)]),
                 relativePath: relativePath, kind: kind, byteCount: UInt64(size), modifiedAt: modifiedAt))
-            reportScan(count: items.count, lastTime: &lastProgress, progress: progress)
+            reportFolderScan(items, reported: &reported, lastTime: &lastProgress, force: false,
+                             progress: progress, found: found)
         }
         if let enumerationError {
             throw MediaSourceError.sourceUnavailable("（\(enumerationError.localizedDescription)）")
         }
+        reportFolderScan(items, reported: &reported, lastTime: &lastProgress, force: true,
+                         progress: progress, found: found)
         items.sort { $0.relativePath < $1.relativePath }
         return (SourceScan(items: items, fingerprint: nil, ignoredCount: ignored), manifestURL)
     }
@@ -853,6 +922,18 @@ actor MediaSourceService {
 
     private func dateKey(_ date: Date?) -> String {
         date.map { String($0.timeIntervalSince1970.bitPattern) } ?? "nil"
+    }
+
+    /// Sends the count and the newly listed items at most ten times a second.
+    private func reportFolderScan(_ items: [ImportItem], reported: inout Int, lastTime: inout Double, force: Bool,
+                                  progress: @Sendable (Int) -> Void, found: @Sendable ([ImportItem]) -> Void) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard force || now - lastTime >= 0.1 else { return }
+        lastTime = now
+        progress(items.count)
+        let batch = items[reported...].filter { !$0.relativePath.hasPrefix("__dropack_previews/") }
+        reported = items.count
+        if !batch.isEmpty { found(batch) }
     }
 
     private func reportScan(count: Int, lastTime: inout Double, progress: @Sendable (Int) -> Void) {
