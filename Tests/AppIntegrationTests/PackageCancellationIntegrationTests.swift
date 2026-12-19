@@ -111,6 +111,81 @@ final class PackageCancellationIntegrationTests: XCTestCase {
         XCTAssertEqual(extracted, bytes)
     }
 
+    func testLookaheadReadsKeepAlbumOrderAndPauseInsideFirstAppendResumesCleanly() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // The first original is far larger, so later reads finish before it is packed.
+        let sizes = [12 * 1024 * 1024 + 5, 1_048_593, 17, 4097, 33, 2_000_001]
+        var sources: [URL] = [], payloads: [Data] = []
+        for (index, size) in sizes.enumerated() {
+            let url = root.appendingPathComponent(String(format: "clip-%02d.mov", index))
+            var data = Data(repeating: UInt8(0x30 + index), count: size)
+            data[data.count - 1] = UInt8(index)
+            try data.write(to: url)
+            sources.append(url); payloads.append(data)
+        }
+        let packaging = root.appendingPathComponent("Packages")
+        let service = PhotoPackageService(root: packaging, exportConcurrency: 4)
+        let draft = try await service.create(fileURLs: sources)
+        XCTAssertEqual(draft.assets.count, sizes.count)
+        let firstID = draft.assets[0].id
+        let worker = Task {
+            try await service.run(packageID: draft.id) { update in
+                if update.stage == "正在打包", update.assetID == firstID, update.fraction > 0, update.fraction < 1 {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+        }
+        do { _ = try await worker.value; XCTFail("Pause must stop inside the first ZIP append") }
+        catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        let store = PackageLibraryStore(root: packaging)
+        let paused = try XCTUnwrap(store.load(id: draft.id))
+        XCTAssertEqual(paused.phase, .paused)
+        XCTAssertNil(paused.transaction)
+        XCTAssertEqual(paused.completedCount, 0, "Originals read ahead are not committed out of order")
+        for (url, payload) in zip(sources, payloads) { XCTAssertEqual(try Data(contentsOf: url), payload) }
+
+        let reports = PackageUpdateReports()
+        let resumed = try await service.run(packageID: draft.id) { reports.append($0) }
+        let finished = try XCTUnwrap(resumed.job)
+        XCTAssertEqual(finished.phase, .ready)
+        let archive = try Archive(url: XCTUnwrap(resumed.archiveURL), accessMode: .read)
+        let media = Array(archive).filter { $0.path.hasPrefix("media/") }
+        XCTAssertEqual(media.map(\.path), finished.assets.compactMap { $0.manifestItem?.videoPath },
+                       "ZIP entries follow album order, not the order reads finish")
+        for (entry, payload) in zip(media, payloads) {
+            var extracted = Data()
+            _ = try archive.extract(entry) { extracted.append($0) }
+            XCTAssertEqual(extracted, payload)
+        }
+        XCTAssertEqual(finished.assets.map { $0.manifestItem?.videoSHA256 },
+                       payloads.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() })
+        let updates = reports.values
+        XCTAssertTrue(updates.contains { $0.isLookahead && $0.assetID == finished.assets[1].id },
+                      "The second original is read while the first one is still being packed")
+        XCTAssertFalse(updates.contains { $0.isLookahead && $0.assetID == finished.assets[0].id })
+        XCTAssertTrue(updates.filter { $0.stage == "正在打包" }.allSatisfy { !$0.isLookahead },
+                      "Only the current item appends to the ZIP")
+    }
+
+    func testSerialExportConcurrencyNeverReadsAhead() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sources = try (0..<3).map { index -> URL in
+            let url = root.appendingPathComponent("serial-\(index).mov")
+            try Data(repeating: UInt8(index), count: 70_000 + index).write(to: url)
+            return url
+        }
+        let service = PhotoPackageService(root: root.appendingPathComponent("Packages"), exportConcurrency: 1)
+        let draft = try await service.create(fileURLs: sources)
+        let reports = PackageUpdateReports()
+        let result = try await service.run(packageID: draft.id) { reports.append($0) }
+        XCTAssertEqual(result.job?.phase, .ready)
+        XCTAssertFalse(reports.values.contains(where: \.isLookahead))
+    }
+
     func testDuplicateLocalFilenamesReportDistinctAssetIDsThroughHashZIPAndFinalization() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

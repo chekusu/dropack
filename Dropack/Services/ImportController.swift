@@ -28,7 +28,9 @@ final class ImportController: ObservableObject {
     /// Set when a run finishes with every item resolved and at least one new
     /// item saved to Photos. The UI uses it to decide on a rating prompt.
     @Published private(set) var finishedImport: FinishedImport?
-    @Published var delaySeconds: Double = 0.5 {
+    /// Pause between Photos saves. New tasks save continuously; the next
+    /// items are already being prepared while the current one is saved.
+    @Published var delaySeconds: Double = 0 {
         didSet { updateDelay() }
     }
 
@@ -356,7 +358,7 @@ final class ImportController: ObservableObject {
         needsRelink = false
         requiresReset = false
         applyingStoredDelay = true
-        delaySeconds = 0.5
+        delaySeconds = 0
         applyingStoredDelay = false
         currentFile = ""
         currentFraction = 0
@@ -659,16 +661,27 @@ final class ImportController: ObservableObject {
                 return
             }
 
-            while !stopRequested, !Task.isCancelled,
-                  let index = job?.items.firstIndex(where: { $0.state == .pending }) {
-                let proceed = await importOne(index: index, sourceURL: sourceURL,
-                                              kind: initial.source.kind)
-                if !proceed || stopRequested || Task.isCancelled { break }
-                if delaySeconds > 0, (job?.pendingCount ?? 0) > 0 {
-                    currentStage = "等待下一项"
-                    try await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+            // Items are still saved to Photos one at a time, in order. The next
+            // few are extracted/copied and hashed meanwhile; see ImportLookahead.
+            let lookahead = ImportLookahead(sourceService: sourceService, sourceURL: sourceURL,
+                                            kind: initial.source.kind)
+            do {
+                while !stopRequested, !Task.isCancelled,
+                      let index = job?.items.firstIndex(where: { $0.state == .pending }) {
+                    let proceed = await importOne(index: index, sourceURL: sourceURL,
+                                                  kind: initial.source.kind, lookahead: lookahead)
+                    if !proceed || stopRequested || Task.isCancelled { break }
+                    if delaySeconds > 0, (job?.pendingCount ?? 0) > 0 {
+                        currentStage = "等待下一项"
+                        try await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+                    }
                 }
+            } catch {
+                await lookahead.drain()
+                throw error
             }
+            // Before the source's security scope closes and the run reports done.
+            await lookahead.drain()
             finishRun()
         } catch is CancellationError {
             finishRun()
@@ -682,7 +695,8 @@ final class ImportController: ObservableObject {
     }
 
     /// Returns false for source, storage, or journal errors that must stop the job.
-    private func importOne(index: Int, sourceURL: URL, kind: SourceKind) async -> Bool {
+    private func importOne(index: Int, sourceURL: URL, kind: SourceKind,
+                           lookahead: ImportLookahead? = nil) async -> Bool {
         guard let item = job?.items[index] else { return false }
         let fileToken = UUID()
         progressToken = fileToken
@@ -703,40 +717,53 @@ final class ImportController: ObservableObject {
         currentFraction = 0
         currentStage = kind == .zip ? "解压当前文件" : "读取当前文件"
         let stagedURL: PreparedMedia
-        do {
-            stagedURL = try await sourceService.prepareMedia(item: item, sourceURL: sourceURL,
-                kind: kind, verificationProgress: verificationProgress(token: fileToken),
-                progress: fileProgress(token: fileToken))
-        } catch is CancellationError {
-            return false
-        } catch {
-            if let sourceError = error as? MediaSourceError {
-                if sourceError.requiresSourceRelink {
-                    needsRelink = true
-                    stopWithMessage(error.localizedDescription)
-                    return false
+        let preparedIdentity: String?
+        if let prepared = await lookahead?.take(item) {
+            stagedURL = prepared.media
+            preparedIdentity = prepared.identity
+        } else {
+            preparedIdentity = nil
+            do {
+                stagedURL = try await sourceService.prepareMedia(item: item, sourceURL: sourceURL,
+                    kind: kind, verificationProgress: verificationProgress(token: fileToken),
+                    progress: fileProgress(token: fileToken))
+            } catch is CancellationError {
+                return false
+            } catch {
+                if let sourceError = error as? MediaSourceError {
+                    if sourceError.requiresSourceRelink {
+                        needsRelink = true
+                        stopWithMessage(error.localizedDescription)
+                        return false
+                    }
+                    if case .insufficientSpace = sourceError {
+                        stopWithMessage(error.localizedDescription)
+                        return false
+                    }
+                    if case .ioFailure = sourceError {
+                        stopWithMessage(error.localizedDescription)
+                        return false
+                    }
                 }
-                if case .insufficientSpace = sourceError {
-                    stopWithMessage(error.localizedDescription)
-                    return false
-                }
-                if case .ioFailure = sourceError {
-                    stopWithMessage(error.localizedDescription)
-                    return false
-                }
+                return recordFailure(index: index, error: error)
             }
-            return recordFailure(index: index, error: error)
         }
 
         if stopRequested || Task.isCancelled {
             await sourceService.cleanup(stagedURL, preservingResumable: true)
             return false
         }
+        // The following items prepare while this one goes through history and Photos.
+        if let lookahead, let items = job?.items { lookahead.fill(after: index, items: items) }
         currentStage = "核对导入历史"
         let identity: String
         do {
-            identity = try await contentHasher.preparedIdentity(item: item, fileURL: stagedURL.fileURL,
-                                                               pairedVideoURL: stagedURL.pairedVideoURL)
+            if let preparedIdentity {
+                identity = preparedIdentity
+            } else {
+                identity = try await contentHasher.preparedIdentity(item: item, fileURL: stagedURL.fileURL,
+                                                                   pairedVideoURL: stagedURL.pairedVideoURL)
+            }
             if let expected = item.contentIdentity, expected != identity { throw ImportIdentityError.changedFile }
             guard var identified = job else { return false }
             identified.items[index].contentIdentity = identity
@@ -1109,7 +1136,7 @@ final class ImportController: ObservableObject {
 
     private func updateDelay() {
         guard !applyingStoredDelay else { return }
-        let normalized = delaySeconds.isFinite ? min(10, max(0, delaySeconds)) : 0.5
+        let normalized = delaySeconds.isFinite ? min(10, max(0, delaySeconds)) : 0
         if normalized != delaySeconds {
             applyingStoredDelay = true
             delaySeconds = normalized
@@ -1264,5 +1291,131 @@ private enum RelayError: LocalizedError {
         case .staleBookmark: return "暂时无法访问原文件。请重新连接 U 盘，并重新选择原文件或文件夹。"
         case .sourceMismatch: return "源文件已变化，或与原任务不一致。请重新选择原照片包、视频或文件夹；已保存项目不会重复导入。"
         }
+    }
+}
+
+/// Prepares the next few pending items (ZIP extraction or raw-file copy, then
+/// the content hash) while the current one goes through history and Photos.
+/// It never touches the journal, import history or Photos: importOne takes a
+/// prepared item in album order and does everything else exactly as before.
+/// A look-ahead that fails is simply prepared again in its own turn, so errors
+/// keep their usual handling. Bounded by count and bytes, and only while the
+/// device keeps room for the current item's staged and Photos copies.
+@MainActor
+final class ImportLookahead {
+    struct Prepared: Sendable {
+        let item: ImportItem
+        let media: PreparedMedia
+        let identity: String
+    }
+
+    static let maximumItems = 3
+    /// Larger items (long videos) are prepared only in their own turn.
+    static let maximumItemBytes: UInt64 = 512 * 1024 * 1024
+    static let maximumBytes: UInt64 = 1024 * 1024 * 1024
+    static let reservedBytes: UInt64 = 2 * 1024 * 1024 * 1024
+
+    private let sourceService: MediaSourceService
+    /// Separate from the controller's hasher, so the current item never waits
+    /// behind a look-ahead hash.
+    private let hasher = ImportContentHasher()
+    private let sourceURL: URL
+    private let kind: SourceKind
+    private let availableBytes: @Sendable () -> UInt64?
+    private var running: [String: (item: ImportItem, task: Task<Prepared?, Never>)] = [:]
+
+    init(sourceService: MediaSourceService, sourceURL: URL, kind: SourceKind,
+         availableBytes: @escaping @Sendable () -> UInt64? = { ImportLookahead.volumeAvailableBytes() }) {
+        self.sourceService = sourceService
+        self.sourceURL = sourceURL
+        self.kind = kind
+        self.availableBytes = availableBytes
+    }
+
+    var preparingIDs: Set<String> { Set(running.keys) }
+
+    /// Starts preparing the next pending items after `index`, in album order.
+    func fill(after index: Int, items: [ImportItem]) {
+        guard items.indices.contains(index) else { return }
+        var staged = running.values.reduce(UInt64(0)) { $0.addingClamped($1.item.resourceBytes) }
+        var free: UInt64?
+        let upcoming = items[(index + 1)...].filter { $0.state == .pending }.prefix(Self.maximumItems)
+        for item in upcoming where running[item.id] == nil {
+            guard running.count < Self.maximumItems else { return }
+            let bytes = item.resourceBytes
+            guard bytes <= Self.maximumItemBytes else { continue }
+            let total = staged.addingClamped(bytes)
+            guard total <= Self.maximumBytes else { return }
+            if free == nil { free = availableBytes() ?? 0 }
+            // Keep room for the look-ahead copies, what PhotoKit copies of
+            // them later, and the current item.
+            guard let room = free, room >= Self.reservedBytes.addingClamped(total.addingClamped(total)) else { return }
+            staged = total
+            start(item)
+        }
+    }
+
+    /// The prepared copy of `item`, or nil when it never started, failed or no
+    /// longer matches the journal. The caller then prepares it itself.
+    func take(_ item: ImportItem) async -> Prepared? {
+        guard let entry = running.removeValue(forKey: item.id) else { return nil }
+        let task = entry.task
+        let prepared = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        guard let prepared else { return nil }
+        guard prepared.item.hasSameContent(as: item), !Task.isCancelled else {
+            await sourceService.cleanup(prepared.media, preservingResumable: true)
+            return nil
+        }
+        return prepared
+    }
+
+    /// Stops every look-ahead and removes what it staged. Raw-file copies stay
+    /// resumable for the next run, like an interrupted current item.
+    func drain() async {
+        let entries = Array(running.values)
+        running = [:]
+        for entry in entries { entry.task.cancel() }
+        for entry in entries {
+            if let prepared = await entry.task.value {
+                await sourceService.cleanup(prepared.media, preservingResumable: true)
+            }
+        }
+    }
+
+    private func start(_ item: ImportItem) {
+        let sourceService = sourceService, hasher = hasher, sourceURL = sourceURL, kind = kind
+        let task = Task.detached(priority: Task.currentPriority) { () -> Prepared? in
+            let media: PreparedMedia
+            do {
+                media = try await sourceService.prepareMedia(item: item, sourceURL: sourceURL, kind: kind,
+                                                             progress: { _ in })
+            } catch { return nil }
+            do {
+                try Task.checkCancellation()
+                let identity = try await hasher.preparedIdentity(item: item, fileURL: media.fileURL,
+                                                                 pairedVideoURL: media.pairedVideoURL)
+                return Prepared(item: item, media: media, identity: identity)
+            } catch {
+                await sourceService.cleanup(media, preservingResumable: true)
+                return nil
+            }
+        }
+        running[item.id] = (item, task)
+    }
+
+    nonisolated static func volumeAvailableBytes() -> UInt64? {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey,
+                                                      .volumeAvailableCapacityKey])
+        if let important = values?.volumeAvailableCapacityForImportantUsage, important >= 0 { return UInt64(important) }
+        if let capacity = values?.volumeAvailableCapacity, capacity >= 0 { return UInt64(capacity) }
+        return nil
+    }
+}
+
+private extension UInt64 {
+    func addingClamped(_ other: UInt64) -> UInt64 {
+        let sum = addingReportingOverflow(other)
+        return sum.overflow ? UInt64.max : sum.partialValue
     }
 }

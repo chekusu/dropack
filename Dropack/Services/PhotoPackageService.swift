@@ -20,6 +20,10 @@ struct PackageUpdate: Sendable {
     /// Original acquisition is independent of bytes committed to the ZIP.
     var originalProgress: PackageOriginalProgress? = nil
     var packingFraction: Double? = nil
+    /// Sent by an item whose original is read ahead of its ZIP turn. It may
+    /// update only that item's original badge; the task banner keeps showing
+    /// the item that is being committed.
+    var isLookahead = false
 }
 
 struct PackageRestoration: Sendable {
@@ -83,14 +87,23 @@ actor PhotoPackageService {
     private var thumbnailFailures: [ThumbnailKey: ThumbnailFailure] = [:]
     private let chunkSize = 1024 * 1024
     private let safetyMargin: UInt64 = 256 * 1024 * 1024
+    /// Originals read at once: the item being appended plus up to three later
+    /// ones. iCloud downloads and PhotoKit/file reads overlap; ZIP appends stay
+    /// one at a time, in album order, each in its own transaction.
+    private let exportConcurrency: Int
+    /// Read ahead only while the volume keeps this much free beyond the safety
+    /// margin, so staged look-ahead copies never starve the current append.
+    private let lookaheadFreeSpace: UInt64 = 1024 * 1024 * 1024
 
     init(root: URL? = nil, thumbnailLoader: any MediaThumbnailGenerating = MediaThumbnailLoader(),
-         thumbnailClock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+         thumbnailClock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         exportConcurrency: Int = 4) {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         self.root = root ?? support.appendingPathComponent("Dropack/Packaging", isDirectory: true)
         libraryStore = PackageLibraryStore(root: self.root)
         self.thumbnailLoader = thumbnailLoader
         self.thumbnailClock = thumbnailClock
+        self.exportConcurrency = max(1, exportConcurrency)
     }
 
     func restore() throws -> PackageRestoration {
@@ -631,73 +644,97 @@ actor PhotoPackageService {
                 reuseAssets[id] = Dictionary(uniqueKeysWithValues: source.assets.map { ($0.id, $0) })
                 reuseDirectories[id] = try PackageZIPReuse.prepare(archiveURL(source), records: source.assets.flatMap(\.archiveRecords))
             }
-            for index in job.assets.indices where !job.assets[index].isCompleted {
-                try Task.checkCancellation()
-                let selected = job.assets[index]
-                if let reused = try reusableAsset(selected, for: job, source: selected.reuseSourcePackageID.flatMap { reuseJobs[$0] },
-                    asset: selected.reuseSourcePackageID.flatMap { reuseAssets[$0]?[selected.id] }) {
-                    try checkSpace(required: reused.asset.archiveRecords.reduce(safetyMargin) { $0.addingClamped($1.byteCount) }, at: directory(job))
-                    try beginTransaction(&job)
-                    var lastUpdate = -Double.infinity
-                    guard let sourceDirectory = reuseDirectories[reused.job.id] else { throw PhotoPackageError.archiveMismatch }
-                    try PackageZIPReuse.append(from: sourceDirectory, to: archiveURL(job),
-                        records: reused.asset.archiveRecords, directoryBackup: backupURL(job)) { bytes, total in
-                        let now = ProcessInfo.processInfo.systemUptime
-                        if now - lastUpdate >= 0.1 || bytes == total {
-                            lastUpdate = now
-                            let fraction = Double(bytes) / Double(max(1, total))
-                            progress(PackageUpdate(job: nil, stage: "正在打包", fraction: fraction,
-                                name: selected.title ?? "", assetID: selected.id, originalProgress: .ready, packingFraction: fraction))
+            // Originals are read ahead of their ZIP turn (bounded; see
+            // startExports). Children only write their own staging files and
+            // previews; every archive append and journal save below stays serial.
+            let focus = PackageExportFocus()
+            let videoIdentifiers = lookaheadVideoIdentifiers(job)
+            try await withThrowingTaskGroup(of: LookaheadExport.self) { group in
+                var pipeline = ExportPipeline(order: job.assets.indices.filter {
+                    !job.assets[$0].isCompleted && job.assets[$0].reuseSourcePackageID == nil
+                })
+                do {
+                    for index in job.assets.indices where !job.assets[index].isCompleted {
+                        try Task.checkCancellation()
+                        let selected = job.assets[index]
+                        if let reused = try reusableAsset(selected, for: job, source: selected.reuseSourcePackageID.flatMap { reuseJobs[$0] },
+                            asset: selected.reuseSourcePackageID.flatMap { reuseAssets[$0]?[selected.id] }) {
+                            try checkSpace(required: reused.asset.archiveRecords.reduce(safetyMargin) { $0.addingClamped($1.byteCount) }, at: directory(job))
+                            try beginTransaction(&job)
+                            var lastUpdate = -Double.infinity
+                            guard let sourceDirectory = reuseDirectories[reused.job.id] else { throw PhotoPackageError.archiveMismatch }
+                            try PackageZIPReuse.append(from: sourceDirectory, to: archiveURL(job),
+                                records: reused.asset.archiveRecords, directoryBackup: backupURL(job)) { bytes, total in
+                                let now = ProcessInfo.processInfo.systemUptime
+                                if now - lastUpdate >= 0.1 || bytes == total {
+                                    lastUpdate = now
+                                    let fraction = Double(bytes) / Double(max(1, total))
+                                    progress(PackageUpdate(job: nil, stage: "正在打包", fraction: fraction,
+                                        name: selected.title ?? "", assetID: selected.id, originalProgress: .ready, packingFraction: fraction))
+                                }
+                            }
+                            var committed = job
+                            committed.assets[index].manifestItem = reused.asset.manifestItem
+                            committed.assets[index].archiveRecords = reused.asset.archiveRecords
+                            committed.transaction = nil; committed.reuseStrategy = "raw-record-copy"
+                            try libraryStore.save(committed); job = committed
+                            try? FileManager.default.removeItem(at: backupURL(job))
+                            progress(PackageUpdate(job: job, stage: "正在打包", fraction: 1, name: "", assetID: selected.id,
+                                originalProgress: .ready, packingFraction: 1))
+                            continue
                         }
+                        focus.set(selected.id)
+                        startExports(&pipeline, group: &group, head: index, job: job,
+                                     videoIdentifiers: videoIdentifiers, focus: focus, progress: progress)
+                        let outcome = try await takeExport(index, pipeline: &pipeline, group: &group)
+                        var exported: ExportedAsset
+                        switch outcome.result {
+                        case .success(let value): exported = value
+                        case .failure(let error):
+                            // A read that started early may have failed only because
+                            // earlier staged copies still held space. Read it once more
+                            // as the current item before stopping the whole package.
+                            guard outcome.startedAhead, !(error is CancellationError) else { throw error }
+                            try Task.checkCancellation()
+                            exported = try await exportOriginal(selected, job: job, progress: progress).get()
+                        }
+                        defer { release(exported) }
+                        try Task.checkCancellation()
+                        if let previewURL = thumbnailURL(packageID: job.id, itemID: selected.id),
+                           let previewBytes = try? PackageRecovery.fileSize(previewURL), previewBytes <= 1024 * 1024 {
+                            let path = "__dropack_previews/\(selected.id).preview"
+                            exported.item.previewPath = path
+                            exported.resources.append(ExportedResource(url: previewURL, path: path, byteCount: previewBytes,
+                                hash: "", displayName: "缩略图", isTemporary: false))
+                        }
+                        try checkSpace(required: exported.totalBytes.addingClamped(safetyMargin), at: directory(job))
+                        try beginTransaction(&job)
+                        let records = try appendResources(exported.resources, job: job, assetID: selected.id,
+                            originalProgress: exported.originalProgress, progress: progress)
+                        var committed = job
+                        committed.assets[index].manifestItem = exported.item
+                        committed.assets[index].archiveRecords = records
+                        committed.assets[index].title = exported.resources.first?.displayName
+                        committed.assets[index].kind = exported.item.photoPath == nil ? .video : .photo
+                        committed.transaction = nil
+                        try libraryStore.save(committed)
+                        job = committed
+                        try? FileManager.default.removeItem(at: backupURL(job))
+                        progress(PackageUpdate(job: job, stage: "正在打包", fraction: 1, name: "", assetID: selected.id,
+                            originalProgress: exported.originalProgress, packingFraction: 1))
                     }
-                    var committed = job
-                    committed.assets[index].manifestItem = reused.asset.manifestItem
-                    committed.assets[index].archiveRecords = reused.asset.archiveRecords
-                    committed.transaction = nil; committed.reuseStrategy = "raw-record-copy"
-                    try libraryStore.save(committed); job = committed
-                    try? FileManager.default.removeItem(at: backupURL(job))
-                    progress(PackageUpdate(job: job, stage: "正在打包", fraction: 1, name: "", assetID: selected.id,
-                        originalProgress: .ready, packingFraction: 1))
-                    continue
+                } catch {
+                    // Stop the remaining reads and give back what they hold
+                    // before the caller rolls back and clears staging.
+                    group.cancelAll()
+                    while let leftover = try? await group.next() {
+                        if case .success(let exported) = leftover.result { release(exported) }
+                    }
+                    for leftover in pipeline.finished.values {
+                        if case .success(let exported) = leftover.result { release(exported) }
+                    }
+                    throw error
                 }
-                var exported: ExportedAsset
-                if selected.fileSource != nil {
-                    exported = try await export(file: selected, progress: progress)
-                } else {
-                    let assets = PHAsset.fetchAssets(withLocalIdentifiers: [selected.assetIdentifier], options: nil)
-                    guard let asset = assets.firstObject else { throw PhotoPackageError.missingAsset }
-                    exported = try await export(asset: asset, itemID: selected.id, job: job, progress: progress)
-                }
-                defer {
-                    for resource in exported.resources where resource.isTemporary { try? FileManager.default.removeItem(at: resource.url) }
-                    if let access = exported.securityScope { access.stopAccessingSecurityScopedResource() }
-                }
-                try Task.checkCancellation()
-                // A small preview travels with the package, so receiving a 30 GB
-                // video can show its thumbnail without reading/decompressing it.
-                await saveThumbnail(exported: exported, job: job)
-                if let previewURL = thumbnailURL(packageID: job.id, itemID: selected.id),
-                   let previewBytes = try? PackageRecovery.fileSize(previewURL), previewBytes <= 1024 * 1024 {
-                    let path = "__dropack_previews/\(selected.id).preview"
-                    exported.item.previewPath = path
-                    exported.resources.append(ExportedResource(url: previewURL, path: path, byteCount: previewBytes,
-                        hash: "", displayName: "缩略图", isTemporary: false))
-                }
-                try checkSpace(required: exported.totalBytes.addingClamped(safetyMargin), at: directory(job))
-                try beginTransaction(&job)
-                let records = try appendResources(exported.resources, job: job, assetID: selected.id,
-                    originalProgress: exported.originalProgress, progress: progress)
-                var committed = job
-                committed.assets[index].manifestItem = exported.item
-                committed.assets[index].archiveRecords = records
-                committed.assets[index].title = exported.resources.first?.displayName
-                committed.assets[index].kind = exported.item.photoPath == nil ? .video : .photo
-                committed.transaction = nil
-                try libraryStore.save(committed)
-                job = committed
-                try? FileManager.default.removeItem(at: backupURL(job))
-                progress(PackageUpdate(job: job, stage: "正在打包", fraction: 1, name: "", assetID: selected.id,
-                    originalProgress: exported.originalProgress, packingFraction: 1))
             }
             try Task.checkCancellation()
             progress(PackageUpdate(job: job, stage: "生成照片包清单", fraction: 0, name: ""))
@@ -896,16 +933,16 @@ actor PhotoPackageService {
         return ThumbnailSource(item) == expected
     }
 
-    private func saveThumbnail(exported: ExportedAsset, job: PackageJob) async {
+    private nonisolated func saveThumbnail(exported: ExportedAsset, packageID: UUID) async {
         guard !Task.isCancelled,
               let resource = exported.resources.first(where: { $0.path == exported.item.photoPath }) ?? exported.resources.first,
               let kind = MediaPolicy.kind(for: resource.path),
               let image = await thumbnailLoader.thumbnail(fileURL: resource.url, kind: kind),
               !Task.isCancelled else { return }
-        _ = writeThumbnail(image, packageID: job.id, itemID: exported.item.id)
+        _ = writeThumbnail(image, packageID: packageID, itemID: exported.item.id)
     }
 
-    private func writeThumbnail(_ image: CGImage, packageID: UUID, itemID: String) -> URL? {
+    private nonisolated func writeThumbnail(_ image: CGImage, packageID: UUID, itemID: String) -> URL? {
         // All input bitmaps are already <= 360px. Never read an original resource
         // into Data, and a failed preview must not affect the archive transaction.
         guard image.width <= MediaThumbnailLoader.maximumPixelSize,
@@ -924,7 +961,7 @@ actor PhotoPackageService {
         } catch { return nil }
     }
 
-    private struct ExportedResource {
+    private struct ExportedResource: Sendable {
         var url: URL
         var path: String
         var byteCount: UInt64
@@ -933,7 +970,7 @@ actor PhotoPackageService {
         var isTemporary = true
         var source: PackageFileSource?
     }
-    private struct ExportedAsset {
+    private struct ExportedAsset: Sendable {
         var item: PhotoPackageManifestItem
         var resources: [ExportedResource]
         var securityScope: URL?
@@ -941,8 +978,128 @@ actor PhotoPackageService {
         var totalBytes: UInt64 { resources.reduce(0) { $0.addingClamped($1.byteCount) } }
     }
 
-    private func export(asset: PHAsset, itemID: String, job: PackageJob,
-                        progress: @escaping @Sendable (PackageUpdate) -> Void) async throws -> ExportedAsset {
+    /// One original read by a child of run's task group.
+    private struct LookaheadExport: Sendable {
+        let index: Int
+        /// Started before its ZIP turn, so a failure is retried once in turn.
+        let startedAhead: Bool
+        let result: Result<ExportedAsset, Error>
+    }
+
+    /// Bookkeeping for originals read ahead of their ZIP turn. Indices are
+    /// job.assets positions; `order` lists the ones that need an export.
+    private struct ExportPipeline {
+        let order: [Int]
+        var next = 0
+        var running = Set<Int>()
+        var finished: [Int: LookaheadExport] = [:]
+        /// Staged PhotoKit videos that are running or waiting for their turn.
+        var stagedVideos = Set<Int>()
+        var outstanding: Int { running.count + finished.count }
+    }
+
+    /// Starts the current item's read if it is not already running, then reads
+    /// ahead up to `exportConcurrency` originals in album order. At most one
+    /// PhotoKit video is staged ahead (a second 30 GB copy would double the
+    /// disk use), and PhotoKit reads ahead only with free space to spare.
+    private func startExports(_ pipeline: inout ExportPipeline, group: inout ThrowingTaskGroup<LookaheadExport, Error>,
+                              head: Int, job: PackageJob, videoIdentifiers: Set<String>, focus: PackageExportFocus,
+                              progress: @escaping @Sendable (PackageUpdate) -> Void) {
+        func isStagedVideo(_ asset: PackageAsset) -> Bool {
+            asset.fileSource == nil && videoIdentifiers.contains(asset.assetIdentifier)
+        }
+        func start(_ index: Int, ahead: Bool) {
+            let selected = job.assets[index]
+            pipeline.running.insert(index)
+            if isStagedVideo(selected) { pipeline.stagedVideos.insert(index) }
+            let routed: @Sendable (PackageUpdate) -> Void = { update in
+                var update = update
+                update.isLookahead = !focus.isCurrent(selected.id)
+                progress(update)
+            }
+            group.addTask { [self] in
+                LookaheadExport(index: index, startedAhead: ahead,
+                                result: await self.exportOriginal(selected, job: job, progress: routed))
+            }
+        }
+        while pipeline.next < pipeline.order.count, pipeline.order[pipeline.next] <= head {
+            pipeline.next += 1
+        }
+        if !pipeline.running.contains(head), pipeline.finished[head] == nil { start(head, ahead: false) }
+        var hasSpareSpace: Bool?
+        while pipeline.next < pipeline.order.count, pipeline.outstanding < exportConcurrency {
+            let index = pipeline.order[pipeline.next]
+            let candidate = job.assets[index]
+            if candidate.fileSource == nil {
+                if isStagedVideo(candidate), !pipeline.stagedVideos.subtracting([head]).isEmpty { break }
+                if hasSpareSpace == nil {
+                    hasSpareSpace = (try? checkSpace(required: lookaheadFreeSpace.addingClamped(safetyMargin),
+                                                     at: directory(job))) != nil
+                }
+                guard hasSpareSpace == true else { break }
+            }
+            pipeline.next += 1
+            start(index, ahead: true)
+        }
+    }
+
+    /// Waits for one item's original, keeping results that finish earlier.
+    private func takeExport(_ index: Int, pipeline: inout ExportPipeline,
+                            group: inout ThrowingTaskGroup<LookaheadExport, Error>) async throws -> LookaheadExport {
+        while pipeline.finished[index] == nil {
+            guard let next = try await group.next() else { throw PackageModelError.invalidCheckpoint }
+            pipeline.running.remove(next.index)
+            pipeline.finished[next.index] = next
+        }
+        pipeline.stagedVideos.remove(index)
+        guard let outcome = pipeline.finished.removeValue(forKey: index) else { throw PackageModelError.invalidCheckpoint }
+        return outcome
+    }
+
+    /// Reads one original into staging (PhotoKit) or verifies it in place
+    /// (Files), then writes its small preview. Never touches the archive or
+    /// the journal, so several of these can run while one item is appended.
+    private nonisolated func exportOriginal(_ selected: PackageAsset, job: PackageJob,
+                                            progress: @escaping @Sendable (PackageUpdate) -> Void) async -> Result<ExportedAsset, Error> {
+        do {
+            let exported: ExportedAsset
+            if selected.fileSource != nil {
+                exported = try await export(file: selected, progress: progress)
+            } else {
+                let assets = PHAsset.fetchAssets(withLocalIdentifiers: [selected.assetIdentifier], options: nil)
+                guard let asset = assets.firstObject else { throw PhotoPackageError.missingAsset }
+                exported = try await export(asset: asset, itemID: selected.id, job: job, progress: progress)
+            }
+            // A small preview travels with the package, so receiving a 30 GB
+            // video can show its thumbnail without reading/decompressing it.
+            await saveThumbnail(exported: exported, packageID: job.id)
+            return .success(exported)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private nonisolated func release(_ exported: ExportedAsset) {
+        for resource in exported.resources where resource.isTemporary { try? FileManager.default.removeItem(at: resource.url) }
+        if let access = exported.securityScope { access.stopAccessingSecurityScopedResource() }
+    }
+
+    /// PhotoKit videos are staged in full before their ZIP turn. Know them up
+    /// front so that only one is read ahead at a time.
+    private nonisolated func lookaheadVideoIdentifiers(_ job: PackageJob) -> Set<String> {
+        let identifiers = job.assets.filter {
+            !$0.isCompleted && $0.fileSource == nil && $0.reuseSourcePackageID == nil
+        }.map(\.assetIdentifier)
+        guard !identifiers.isEmpty else { return [] }
+        var videos = Set<String>()
+        PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil).enumerateObjects { asset, _, _ in
+            if asset.mediaType == .video { videos.insert(asset.localIdentifier) }
+        }
+        return videos
+    }
+
+    private nonisolated func export(asset: PHAsset, itemID: String, job: PackageJob,
+                                    progress: @escaping @Sendable (PackageUpdate) -> Void) async throws -> ExportedAsset {
         let available = PHAssetResource.assetResources(for: asset)
         let isLive = asset.mediaSubtypes.contains(.photoLive)
         var chosen: [(PHAssetResource, MediaKind, String)] = []
@@ -967,6 +1124,7 @@ actor PhotoPackageService {
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         var item = PhotoPackageManifestItem(id: itemID, creationDate: asset.creationDate, isLivePhoto: isLive)
         var output: [ExportedResource] = []
+        var created: [URL] = []
         let originals = PackageOriginalProgressTracker(resourceCount: chosen.count)
         do {
             for (resourceIndex, chosenResource) in chosen.enumerated() {
@@ -982,6 +1140,7 @@ actor PhotoPackageService {
                 }
                 let path = "media/\(itemID)/\(stem).\(ext)"
                 let destination = staging.appendingPathComponent("\(itemID)-\(stem).\(ext)")
+                created.append(destination)
                 let name = resource.originalFilename
                 originals.report(resource: resourceIndex) { original in
                     progress(PackageUpdate(job: nil, stage: original.state == .downloading ? "从 iCloud 下载" : "读取原片",
@@ -1027,13 +1186,15 @@ actor PhotoPackageService {
             }
             return ExportedAsset(item: item, resources: output, originalProgress: originals.snapshot)
         } catch {
-            try? cleanupStaging(job)
+            // Other originals may be streaming into the same staging folder;
+            // remove only this item's files.
+            for url in created { try? FileManager.default.removeItem(at: url) }
             throw error
         }
     }
 
-    private func export(file selected: PackageAsset,
-                        progress: @escaping @Sendable (PackageUpdate) -> Void) async throws -> ExportedAsset {
+    private nonisolated func export(file selected: PackageAsset,
+                                    progress: @escaping @Sendable (PackageUpdate) -> Void) async throws -> ExportedAsset {
         guard let source = selected.fileSource, let kind = selected.kind else { throw PackageModelError.invalidCheckpoint }
         let location = try PackageFileAccess.resolve(source)
         let scoped = location.root.startAccessingSecurityScopedResource()
@@ -1221,11 +1382,11 @@ actor PhotoPackageService {
         let staging = stagingURL(job)
         if FileManager.default.fileExists(atPath: staging.path) { try FileManager.default.removeItem(at: staging) }
     }
-    private func directory(_ job: PackageJob) -> URL { root.appendingPathComponent(job.id.uuidString, isDirectory: true) }
+    private nonisolated func directory(_ job: PackageJob) -> URL { root.appendingPathComponent(job.id.uuidString, isDirectory: true) }
     private func archiveURL(_ job: PackageJob) -> URL { directory(job).appendingPathComponent(job.archiveFilename) }
-    private func stagingURL(_ job: PackageJob) -> URL { directory(job).appendingPathComponent("Staging", isDirectory: true) }
+    private nonisolated func stagingURL(_ job: PackageJob) -> URL { directory(job).appendingPathComponent("Staging", isDirectory: true) }
     private func backupURL(_ job: PackageJob) -> URL { directory(job).appendingPathComponent("directory-backup.bin") }
-    private func checkSpace(required: UInt64, at directory: URL) throws {
+    private nonisolated func checkSpace(required: UInt64, at directory: URL) throws {
         try PhotoResourceStream.checkSpace(required: required, at: directory)
     }
 }
@@ -1376,6 +1537,23 @@ final class PackageOriginalProgressTracker: @unchecked Sendable {
     private func currentSnapshot() -> PackageOriginalProgress {
         return .init(state: state, fraction: fraction,
                      cloudConfirmed: cloudConfirmed)
+    }
+}
+
+/// The item being appended to the ZIP owns the task banner. Originals read
+/// ahead report only their own badges until their turn comes.
+final class PackageExportFocus: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: String?
+
+    func set(_ assetID: String) {
+        lock.lock(); defer { lock.unlock() }
+        current = assetID
+    }
+
+    func isCurrent(_ assetID: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return current == assetID
     }
 }
 
