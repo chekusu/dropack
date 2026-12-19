@@ -54,6 +54,8 @@ final class ImportController: ObservableObject {
     private var progressToken: UUID?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var sharingSource: URL?
+    /// The folder being opened, readable until its scan finishes, for early tiles.
+    private var scanningFolder: URL?
 
     init(checkpoint: CheckpointStore? = nil,
          sourceService: MediaSourceService = MediaSourceService(),
@@ -97,6 +99,22 @@ final class ImportController: ObservableObject {
     func finishSharing() {
         sharingSource?.stopAccessingSecurityScopedResource()
         sharingSource = nil
+    }
+
+    /// Tiles drawn while a folder is still being opened. Once the scan ends only
+    /// tiles that were already drawn return; the import grid loads the rest.
+    func loadScanThumbnail(_ item: ImportItem) async -> URL? {
+        if let folder = scanningFolder { return await receivedThumbnails.load(item: item, folder: folder) }
+        return await receivedThumbnails.cachedURL(for: item)
+    }
+
+    /// Chooses which files of a one-time import are saved. Only between runs;
+    /// a left-out file stays in the list and can be chosen again later.
+    func setSelected(_ ids: Set<String>, selected: Bool) {
+        guard !isBusy, !isPreparing, !requiresReset, var candidate = job, candidate.isOneTimeImport,
+              candidate.setSelected(ids, selected: selected) else { return }
+        do { try persist(candidate) }
+        catch { message = journalErrorMessage(error) }
     }
 
     func loadThumbnail(jobID: UUID, itemID: String) async -> URL? {
@@ -415,6 +433,7 @@ final class ImportController: ObservableObject {
         isPreparing = true
         stopRequested = false
         scannedCount = 0
+        activity.scanItems = []
         currentStage = "扫描文件"
         message = nil
         let token = UUID()
@@ -430,11 +449,15 @@ final class ImportController: ObservableObject {
     }
 
     private func scanSelection(_ url: URL, relinking: Bool, token: UUID) async -> Bool {
+        var accepted = false
         defer {
             isPreparing = false
             currentStage = ""
             progressToken = nil
             worker = nil
+            scanningFolder = nil
+            // A finished scan keeps its tiles until the import grid replaces them.
+            if !accepted { activity.scanItems = [] }
         }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -443,14 +466,17 @@ final class ImportController: ObservableObject {
             try Task.checkCancellation()
             let kind = try kindOfSource(url)
             if relinking, kind != job?.source.kind { throw RelayError.sourceMismatch }
+            scanningFolder = kind == .folder ? url : nil
             let scan = try await sourceService.scan(url: url, kind: kind,
-                                                    progress: scanProgress(token: token))
+                                                    progress: scanProgress(token: token),
+                                                    found: scanFound(token: token))
             try Task.checkCancellation()
             guard !scan.items.isEmpty else { throw RelayError.noMedia }
             // Drain the scan phase explicitly: late throttled progress callbacks must
             // not replace this final count while a file provider creates its bookmark.
             progressToken = nil
             scannedCount = scan.items.count
+            activity.scanItems = scan.items
             currentStage = "保存来源记录"
             let bookmark = try await sourceService.makeBookmark(for: url)
             try Task.checkCancellation()
@@ -467,7 +493,12 @@ final class ImportController: ObservableObject {
                 }
             }
             try Task.checkCancellation()
-            if kind != .mediaFile {
+            // Archives and extracted Dropack packages are checked up front. A plain
+            // folder (a camera card, a drive) is not: reading every original there
+            // can take many minutes for videos nobody chose. Each file's content is
+            // hashed when it is imported, before Photos, so duplicates are still
+            // skipped then; only the up-front "already saved" count waits until then.
+            if kind == .zip || (kind == .folder && scan.hasValidatedPackageManifest) {
                 currentStage = "核对照片内容"
                 scannedItems = try await sourceService.verifiedItems(scannedItems, sourceURL: url, kind: kind, progress: { _ in })
             }
@@ -521,7 +552,10 @@ final class ImportController: ObservableObject {
                               $0.source.kind == kind && $0.matchesReplacement(scannedItems)
                                   && (kind == .folder || (descriptor.contentIdentity != nil && $0.source.contentIdentity == descriptor.contentIdentity))
                                   && (kind != .folder || zip($0.items, scannedItems).allSatisfy { pair in
-                                      pair.0.contentIdentity != nil && pair.0.contentIdentity == pair.1.contentIdentity
+                                      // An unhashed plain folder matches on path, size and
+                                      // modification time; each file is hashed on import.
+                                      pair.1.contentIdentity == nil
+                                          || (pair.0.contentIdentity != nil && pair.0.contentIdentity == pair.1.contentIdentity)
                                   })
                           }) {
                     candidate = existing
@@ -542,6 +576,7 @@ final class ImportController: ObservableObject {
                     ? "有保存结果不确定的项目，请先核对相册，避免重复导入。" : candidate.lastMessage
                 _ = previousID // Other paused albums retain their resumable source prefixes.
                 scannedCount = scan.items.count
+                accepted = true
                 return true
             } catch {
                 message = journalErrorMessage(error)
@@ -906,7 +941,8 @@ final class ImportController: ObservableObject {
         let stopReason = stopRequested ? candidate.lastMessage : nil
         candidate.phase = candidate.hasUnresolvedItems ? .paused : .completed
         candidate.lastMessage = stopReason ?? (candidate.phase == .completed
-            ? previouslySavedCount > 0 ? "已存过的 \(previouslySavedCount) 项已跳过，其余已存入相册。" : "已保存全部 \(candidate.savedCount) 个文件。"
+            ? previouslySavedCount > 0 ? "已存过的 \(previouslySavedCount) 项已跳过，其余已存入相册。"
+                : candidate.skippedCount > 0 ? "已保存所选的 \(candidate.savedCount) 个文件。" : "已保存全部 \(candidate.savedCount) 个文件。"
             : candidate.uncertainCount > 0 ? "请先核对保存结果不确定的文件。"
             : candidate.failedCount > 0 ? "已暂停；\(candidate.failedCount) 个文件失败，可单独重试。" : "已暂停，可以继续。")
         do {
@@ -1133,6 +1169,15 @@ final class ImportController: ObservableObject {
             Task { @MainActor in
                 guard let self, self.progressToken == token else { return }
                 self.scannedCount = count
+            }
+        }
+    }
+
+    private func scanFound(token: UUID) -> @Sendable ([ImportItem]) -> Void {
+        { [weak self] batch in
+            Task { @MainActor in
+                guard let self, self.progressToken == token else { return }
+                self.activity.scanItems = (self.activity.scanItems + batch).sorted(by: ImportItem.capturedBefore)
             }
         }
     }

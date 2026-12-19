@@ -244,6 +244,65 @@ final class ImportDeduplicationTests: XCTestCase {
         assertEqual(await writer.attemptCount(), 1)
     }
 
+    func testCameraFolderOpensWithoutHashingAndSavesOnlyChosenFilesWithoutDuplicates() async throws {
+        let card = root.appendingPathComponent("SONY", isDirectory: true)
+        let clips = card.appendingPathComponent("PRIVATE/M4ROOT/CLIP", isDirectory: true)
+        let thumbnails = card.appendingPathComponent("PRIVATE/M4ROOT/THMBNL", isDirectory: true)
+        let proxies = card.appendingPathComponent("PRIVATE/M4ROOT/SUB", isDirectory: true)
+        let photos = card.appendingPathComponent("DCIM/100MSDCF", isDirectory: true)
+        for folder in [clips, thumbnails, proxies, photos] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        for (index, name) in ["C0001", "C0002", "C0003"].enumerated() {
+            try Data("clip \(name)".utf8).write(to: clips.appendingPathComponent(name + ".MP4"))
+            try Data("thumb".utf8).write(to: thumbnails.appendingPathComponent(name + "T01.JPG"))
+            try Data("proxy".utf8).write(to: proxies.appendingPathComponent(name + "S03.MP4"))
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000 + Double(index))],
+                                                  ofItemAtPath: clips.appendingPathComponent(name + ".MP4").path)
+        }
+        try Data("photo".utf8).write(to: photos.appendingPathComponent("DSC00001.JPG"))
+
+        let listed = ListedItems()
+        let scan = try await MediaSourceService().scan(url: card, kind: .folder, progress: { _ in },
+                                                       found: { listed.append($0) })
+        XCTAssertEqual(Set(scan.items.map(\.relativePath)), ["PRIVATE/M4ROOT/CLIP/C0001.MP4", "PRIVATE/M4ROOT/CLIP/C0002.MP4",
+            "PRIVATE/M4ROOT/CLIP/C0003.MP4", "DCIM/100MSDCF/DSC00001.JPG"], "Clip thumbnails and proxies are not media of their own.")
+        XCTAssertEqual(Set(listed.items.map(\.id)), Set(scan.items.map(\.id)), "Every file is shown while the folder is listed.")
+
+        let writer = CountingImportWriter()
+        let controller = ImportController(checkpoint: checkpoint, photoWriter: writer)
+        assertTrue(await controller.selectSource(card)); controller.delaySeconds = 0
+        let opened = try XCTUnwrap(controller.job)
+        XCTAssertTrue(opened.items.allSatisfy { $0.contentIdentity == nil }, "Opening a plain folder must not read every original.")
+        let wanted = try XCTUnwrap(opened.items.first { $0.relativePath.hasSuffix("C0002.MP4") })
+        controller.setSelected(Set(opened.items.map(\.id)), selected: false)
+        XCTAssertFalse(controller.canStart)
+        controller.setSelected([wanted.id], selected: true)
+        XCTAssertEqual(controller.job?.pendingCount, 1)
+        controller.start(); try await settle(controller)
+        assertEqual(await writer.attemptCount(), 1)
+        XCTAssertEqual(controller.job?.savedCount, 1)
+        XCTAssertEqual(controller.job?.skippedCount, 3)
+        XCTAssertEqual(controller.job?.phase, .completed)
+        XCTAssertNotNil(controller.job?.items.first { $0.id == wanted.id }?.contentIdentity)
+
+        // Reopening the card keeps what was saved and what was left out.
+        assertTrue(await controller.replaceSource(card))
+        XCTAssertEqual(controller.job?.id, opened.id)
+        XCTAssertEqual(controller.job?.savedCount, 1)
+        XCTAssertEqual(controller.job?.skippedCount, 3)
+
+        // The same bytes under another name are still recognised when imported.
+        let copy = root.appendingPathComponent("copy", isDirectory: true)
+        try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: clips.appendingPathComponent("C0002.MP4"), to: copy.appendingPathComponent("renamed.MP4"))
+        assertTrue(await controller.replaceSource(copy))
+        XCTAssertEqual(controller.job?.pendingCount, 1)
+        controller.start(); try await settle(controller)
+        XCTAssertEqual(controller.previouslySavedCount, 1)
+        assertEqual(await writer.attemptCount(), 1, "Same content must never open another Photos transaction.")
+    }
+
     private func assertTrue(_ value: Bool, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(value, file: file, line: line)
     }
@@ -279,6 +338,13 @@ final class ImportDeduplicationTests: XCTestCase {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
     }
+}
+
+private final class ListedItems: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [ImportItem] = []
+    var items: [ImportItem] { lock.lock(); defer { lock.unlock() }; return storage }
+    func append(_ batch: [ImportItem]) { lock.lock(); storage += batch; lock.unlock() }
 }
 
 private actor CountingImportWriter: PhotoLibraryWriting {

@@ -82,12 +82,12 @@ struct ReceivedAlbumDetailView: View {
     var onPreview: (ImportItem) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var selecting = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             if controller.isPreparing {
-                HStack(spacing: 12) { ProgressView(); Text(L10n.tr("正在读取文件…")) }
-                    .padding(.vertical, 32).accessibilityIdentifier("importScanning")
+                ImportScanningView(controller: controller, activity: controller.activity, showsFoundItems: controller.job == nil)
             } else if let job = controller.job {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(job.isSharedAlbum ? job.displayTitle : job.source.name)
@@ -102,13 +102,13 @@ struct ReceivedAlbumDetailView: View {
                         .accessibilityIdentifier("albumSummary")
                 }
                 recoveryActions(job)
-                LazyVGrid(columns: [GridItem(.adaptive(
-                    minimum: dynamicTypeSize.isAccessibilitySize ? 160 : horizontalSizeClass == .regular ? 150 : 94,
-                    maximum: 180), spacing: 8)], spacing: 8) {
+                selectionBar(job)
+                LazyVGrid(columns: ImportGridLayout.columns(dynamicTypeSize: dynamicTypeSize,
+                                                            horizontalSizeClass: horizontalSizeClass), spacing: 8) {
                     ForEach(job.items) { item in
-                        Button { onPreview(item) } label: {
+                        Button { tap(item) } label: {
                             ReceivedAssetThumbnail(controller: controller, activity: controller.activity,
-                                jobID: job.id, item: item)
+                                jobID: job.id, item: item, selecting: selecting)
                         }
                         .buttonStyle(.plain)
                         .contentShape(Rectangle())
@@ -130,6 +130,7 @@ struct ReceivedAlbumDetailView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(controller.job?.isSharedAlbum == false ? "oneTimeImportDetail" : "receivedAlbumDetail")
+        .onChange(of: controller.isBusy) { _, busy in if busy { selecting = false } }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if let job = controller.job {
@@ -163,6 +164,50 @@ struct ReceivedAlbumDetailView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func canSelect(_ job: ImportJob) -> Bool {
+        job.isOneTimeImport && job.selectableCount > 0 && !actionsDisabled
+            && !controller.isBusy && !controller.isPreparing && !controller.requiresReset
+    }
+
+    /// In selection mode a tap chooses or leaves out a file that is not saved
+    /// yet; otherwise it opens the preview as before.
+    private func tap(_ item: ImportItem) {
+        guard selecting else { return onPreview(item) }
+        guard let job = controller.job, canSelect(job),
+              item.state == .pending || item.state == .skipped else { return }
+        controller.setSelected([item.id], selected: item.state == .skipped)
+    }
+
+    /// One-time imports (a camera card, a folder, a ZIP) can save only some files.
+    @ViewBuilder private func selectionBar(_ job: ImportJob) -> some View {
+        if job.isOneTimeImport, job.selectableCount > 0, selecting || job.skippedCount > 0 || canSelect(job) {
+            HStack(spacing: 16) {
+                if selecting || job.skippedCount > 0 {
+                    Text(L10n.tr("已选 %@ 项", String(job.pendingCount)))
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .accessibilityIdentifier("importSelectedCount")
+                }
+                Spacer(minLength: 0)
+                if selecting {
+                    let selectable = Set(job.items.filter { $0.state == .pending || $0.state == .skipped }.map(\.id))
+                    let chooseAll = job.skippedCount > 0
+                    Button(chooseAll ? L10n.tr("全选") : L10n.tr("取消全选")) {
+                        controller.setSelected(selectable, selected: chooseAll)
+                    }
+                    .accessibilityIdentifier("importSelectAllButton")
+                    Button(L10n.tr("完成")) { selecting = false }
+                        .fontWeight(.semibold)
+                        .accessibilityIdentifier("importSelectDoneButton")
+                } else {
+                    Button(L10n.tr("选择")) { selecting = true }
+                        .accessibilityIdentifier("importSelectButton")
+                }
+            }
+            .font(.subheadline)
+            .disabled(!canSelect(job))
         }
     }
 
@@ -268,7 +313,7 @@ struct ReceivedAlbumDetailsSheet: View {
                         }
                     }
                     Section(L10n.tr("同步记录")) {
-                        Text(L10n.tr("%@ / %@ 项", String(job.savedCount), String(job.items.count)))
+                        Text(L10n.tr("%@ / %@ 项", String(job.savedCount), String(job.chosenCount)))
                             .accessibilityIdentifier("importSavedCount")
                         Text(L10n.tr("本次新增 %@ 项 · 已有 %@ 项", String(max(0, job.savedCount - controller.previouslySavedCount)), String(controller.previouslySavedCount)))
                             .accessibilityIdentifier("previouslySavedCount")
@@ -346,12 +391,12 @@ struct NativeImportProgress: View {
                             .stroke(RelayTheme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                             .rotationEffect(.degrees(-90))
                     }.frame(width: 16, height: 16)
-                    Text("\(job.savedCount)/\(job.items.count)")
+                    Text("\(job.savedCount)/\(job.chosenCount)")
                         .font(.caption.monospacedDigit().weight(.semibold))
                         .frame(width: 58).lineLimit(1).minimumScaleFactor(0.6)
                 }
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(L10n.tr("%@，当前文件 %@%，已保存 %@ 项，共 %@ 项", L10n.tr(activity.currentStage), String(describing: Int(min(1, max(0, activity.currentFraction)) * 100)), String(describing: job.savedCount), String(describing: job.items.count)))
+                    .accessibilityLabel(L10n.tr("%@，当前文件 %@%，已保存 %@ 项，共 %@ 项", L10n.tr(activity.currentStage), String(describing: Int(min(1, max(0, activity.currentFraction)) * 100)), String(describing: job.savedCount), String(describing: job.chosenCount)))
                     .accessibilityIdentifier("nativeImportProgress")
             }
         }
@@ -395,9 +440,12 @@ struct ReceivedAssetThumbnail: View {
     let item: ImportItem
     var showsStatus = true
     var cornerRadius: CGFloat = 14
+    var selecting = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var thumbnail: UIImage?
+    @State private var loadFinished = false
     @State private var savedPulse = false
+    private var leftOut: Bool { showsStatus && item.state == .skipped }
 
     private var current: Bool { controller.job?.id == jobID && activity.activePreview?.itemID == item.id }
     private var renderedImage: UIImage? {
@@ -413,11 +461,14 @@ struct ReceivedAssetThumbnail: View {
                     Image(uiImage: image).resizable().scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .scaleEffect(savedPulse && !reduceMotion ? 0.90 : 1)
-                        .opacity(savedPulse && !reduceMotion ? 0.7 : 1)
-                } else {
+                        .opacity(savedPulse && !reduceMotion ? 0.7 : leftOut ? 0.4 : 1)
+                        .transition(.opacity)
+                } else if loadFinished {
                     Image(systemName: item.kind == .video ? "video.fill" : "photo.fill")
-                        .font(.title2).foregroundStyle(RelayTheme.accent.opacity(0.5))
+                        .font(.title2).foregroundStyle(RelayTheme.accent.opacity(leftOut ? 0.25 : 0.5))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    SkeletonFill()
                 }
                 if showsStatus {
                     Group {
@@ -441,6 +492,15 @@ struct ReceivedAssetThumbnail: View {
                             .background(.black.opacity(0.4), in: Capsule())
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(6)
                     }
+                    if selecting, item.state == .pending || item.state == .skipped {
+                        Image(systemName: item.state == .pending ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(item.state == .pending ? Color.white : Color.white.opacity(0.9),
+                                             item.state == .pending ? RelayTheme.accent : Color.black.opacity(0.25))
+                            .shadow(color: .black.opacity(0.3), radius: 2)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(7)
+                    }
                 }
             }.frame(width: geometry.size.width, height: geometry.size.height).clipped()
         }
@@ -450,12 +510,18 @@ struct ReceivedAssetThumbnail: View {
         .overlay(RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(current ? RelayTheme.accent : .clear, lineWidth: 2))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel((item.relativePath as NSString).lastPathComponent)
-        .accessibilityValue(item.state == .saved ? L10n.tr("已存入相册") : L10n.tr("待存入相册"))
+        .accessibilityValue(item.state == .saved ? L10n.tr("已存入相册") : item.state == .skipped ? L10n.tr("未选择") : L10n.tr("待存入相册"))
+        .accessibilityAddTraits(selecting && item.state == .pending ? .isSelected : [])
         .accessibilityIdentifier("receivedThumbnail-\(item.id)")
         .task(id: "\(jobID)-\(item.id)-\(item.state.rawValue)") {
-            if let url = await controller.loadThumbnail(jobID: jobID, itemID: item.id), !Task.isCancelled {
-                thumbnail = UIImage(contentsOfFile: url.path)
+            // Choosing or leaving out a file must not blank an already drawn tile.
+            guard thumbnail == nil else { return }
+            let url = await controller.loadThumbnail(jobID: jobID, itemID: item.id)
+            guard !Task.isCancelled else { return }
+            if let url, let image = UIImage(contentsOfFile: url.path) {
+                withAnimation(.easeOut(duration: 0.25)) { thumbnail = image }
             }
+            loadFinished = true
         }
         .onChange(of: item.state) { old, new in
             guard old != .saved, new == .saved, !reduceMotion else { return }
@@ -465,7 +531,7 @@ struct ReceivedAssetThumbnail: View {
                 withAnimation(.spring(response: 0.38, dampingFraction: 0.68)) { savedPulse = false }
             }
         }
-        .onDisappear { thumbnail = nil }
+        .onDisappear { thumbnail = nil; loadFinished = false }
     }
 }
 
