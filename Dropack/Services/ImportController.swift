@@ -550,16 +550,8 @@ final class ImportController: ObservableObject {
                         candidate.systemAlbumIdentifier = existing.systemAlbumIdentifier
                     }
                 } else if candidate.isOneTimeImport,
-                          let existing = oneTimeImports.first(where: {
-                              $0.source.kind == kind && $0.matchesReplacement(scannedItems)
-                                  && (kind == .folder || (descriptor.contentIdentity != nil && $0.source.contentIdentity == descriptor.contentIdentity))
-                                  && (kind != .folder || zip($0.items, scannedItems).allSatisfy { pair in
-                                      // An unhashed plain folder matches on path, size and
-                                      // modification time; each file is hashed on import.
-                                      pair.1.contentIdentity == nil
-                                          || (pair.0.contentIdentity != nil && pair.0.contentIdentity == pair.1.contentIdentity)
-                                  })
-                          }) {
+                          let existing = try await reusableOneTimeImport(kind: kind, descriptor: descriptor,
+                                                                         scannedItems: scannedItems, root: url) {
                     candidate = existing
                     candidate.source = descriptor
                     candidate.migrateImportPurpose()
@@ -1197,6 +1189,47 @@ final class ImportController: ObservableObject {
                 guard let self, self.progressToken == token else { return }
                 self.scannedCount = count
             }
+        }
+    }
+
+    /// The earlier one-time import of these same files, if any, so its saved and
+    /// left-out states carry over.
+    private func reusableOneTimeImport(kind: SourceKind, descriptor: SourceDescriptor,
+                                       scannedItems: [ImportItem], root: URL) async throws -> ImportJob? {
+        let matching = oneTimeImports.filter {
+            $0.source.kind == kind && $0.matchesReplacement(scannedItems)
+                && (kind == .folder || (descriptor.contentIdentity != nil && $0.source.contentIdentity == descriptor.contentIdentity))
+                && (kind != .folder || zip($0.items, scannedItems).allSatisfy { pair in
+                    // An unhashed plain folder matches on path, size and
+                    // modification time; each file is hashed on import.
+                    pair.1.contentIdentity == nil
+                        || (pair.0.contentIdentity != nil && pair.0.contentIdentity == pair.1.contentIdentity)
+                })
+        }
+        for existing in matching {
+            if try await savedFilesStillMatch(existing, scannedItems: scannedItems, root: root) { return existing }
+        }
+        return nil
+    }
+
+    /// Another card can hold files with the same names, sizes and times as an
+    /// earlier import. Before that import's saved states are reused, the files
+    /// they cover are checked byte for byte; files not saved yet are hashed when
+    /// they are imported, as usual.
+    private func savedFilesStillMatch(_ existing: ImportJob, scannedItems: [ImportItem], root: URL) async throws -> Bool {
+        let unverified = Set(scannedItems.filter { $0.contentIdentity == nil }.map(\.id))
+        let carried = existing.items.filter { item in
+            unverified.contains(item.id) && (item.state == .saved || item.state == .uncertain || item.state == .inFlight)
+        }
+        guard existing.source.kind == .folder, !carried.isEmpty else { return true }
+        currentStage = "核对照片内容"
+        do {
+            try await contentHasher.verifyFolderHistory(carried, root: root)
+            return true
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return false
         }
     }
 

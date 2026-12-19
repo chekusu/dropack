@@ -181,9 +181,10 @@ actor MediaSourceService {
     /// wait for each file dominates, not the bytes. Known items reuse their date.
     private func readCaptureDates(_ items: inout [ImportItem], url: URL, kind: SourceKind) async throws {
         var missing: [(index: Int, file: URL, kind: MediaKind)] = []
+        // Item IDs hold path, size and time, so two cards can share them: key by folder too.
+        func key(_ item: ImportItem) -> String { url.standardizedFileURL.path + "\u{0}" + item.id }
         for index in items.indices where items[index].creationDate == nil {
-            let key = items[index].id
-            if kind == .folder, let cached = captureDates[key] {
+            if kind == .folder, let cached = captureDates[key(items[index])] {
                 items[index].creationDate = cached
                 continue
             }
@@ -210,7 +211,7 @@ actor MediaSourceService {
         }
         for (index, date) in dates {
             items[index].creationDate = date
-            if kind == .folder { captureDates[items[index].id] = date }
+            if kind == .folder { captureDates[key(items[index])] = date }
         }
     }
 
