@@ -303,6 +303,43 @@ final class ImportDeduplicationTests: XCTestCase {
         assertEqual(await writer.attemptCount(), 1, "Same content must never open another Photos transaction.")
     }
 
+    func testAnotherCardWithSameNamesSizesAndTimesIsNotTakenAsSaved() async throws {
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        func card(_ name: String, bytes: String) throws -> URL {
+            let card = root.appendingPathComponent(name, isDirectory: true)
+            let photos = card.appendingPathComponent("DCIM/100MSDCF", isDirectory: true)
+            try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+            let file = photos.appendingPathComponent("DSC00001.JPG")
+            try Data(bytes.utf8).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+            return card
+        }
+        let first = try card("first-card", bytes: "first card photo")
+        let second = try card("other-card", bytes: "other card photo")
+
+        let writer = CountingImportWriter()
+        let controller = ImportController(checkpoint: checkpoint, photoWriter: writer)
+        assertTrue(await controller.selectSource(first)); controller.delaySeconds = 0
+        let firstJob = try XCTUnwrap(controller.job)
+        controller.start(); try await settle(controller)
+        XCTAssertEqual(controller.job?.savedCount, 1)
+
+        // Same path, size and time, different bytes: not the earlier import.
+        assertTrue(await controller.replaceSource(second))
+        XCTAssertNotEqual(controller.job?.id, firstJob.id)
+        XCTAssertEqual(controller.job?.savedCount, 0)
+        XCTAssertEqual(controller.job?.pendingCount, 1)
+        controller.start(); try await settle(controller)
+        XCTAssertEqual(controller.job?.savedCount, 1)
+        XCTAssertEqual(controller.previouslySavedCount, 0)
+        assertEqual(await writer.attemptCount(), 2, "Different content is saved, never skipped as a duplicate.")
+
+        // The first card itself still reopens as saved.
+        assertTrue(await controller.replaceSource(first))
+        XCTAssertEqual(controller.job?.id, firstJob.id)
+        XCTAssertEqual(controller.job?.savedCount, 1)
+    }
+
     func testFolderImportPreparesNextItemsDuringSaveAndStillSavesInOrder() async throws {
         let folder = root.appendingPathComponent("camera-card", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
