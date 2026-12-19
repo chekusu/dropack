@@ -97,8 +97,7 @@ struct ContentView: View {
                                 }.padding(.vertical, 32)
                             case .preparingSource:
                                 if controller.isPreparing || openingSourceID != nil {
-                                    HStack(spacing: 12) { ProgressView(); Text(L10n.tr("正在读取文件…")) }
-                                        .padding(.vertical, 32).accessibilityIdentifier("importScanning")
+                                    ImportScanningView(controller: controller, activity: controller.activity)
                                 } else {
                                     ContentUnavailableView(L10n.tr("未能打开文件"), systemImage: "doc.badge.ellipsis",
                                         description: Text(L10n.tr(controller.message ?? "请重新选择原文件。")))
@@ -565,7 +564,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(L10n.tr("继续上次")).font(.caption.weight(.semibold)).foregroundStyle(RelayTheme.secondary)
             if let job = controller.job, !fullySaved(job) {
-                taskRow(L10n.tr("继续存入相册"), detail: L10n.tr("已保存 %@ / %@ 项", String(describing: job.savedCount), String(describing: job.items.count)), busy: controller.isBusy) { showImportDetail() }
+                taskRow(L10n.tr("继续存入相册"), detail: L10n.tr("已保存 %@ / %@ 项", String(describing: job.savedCount), String(describing: job.chosenCount)), busy: controller.isBusy) { showImportDetail() }
             } else if controller.isPreparing || controller.requiresReset {
                 taskRow(controller.requiresReset ? L10n.tr("导入记录需要处理") : L10n.tr("正在读取素材"), detail: L10n.tr(controller.currentStage), busy: controller.isPreparing) { showImportDetail() }
             }
@@ -1125,7 +1124,8 @@ struct ContentView: View {
         availableBytes = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
     }
 
-    private func fullySaved(_ job: ImportJob) -> Bool { !job.items.isEmpty && job.savedCount == job.items.count }
+    /// Files left out of a one-time import do not keep it on the home screen.
+    private func fullySaved(_ job: ImportJob) -> Bool { job.savedCount > 0 && job.savedCount == job.chosenCount }
 
     private func importActionTitle(_ job: ImportJob) -> String {
         if importPauseRequested { return L10n.tr("正在暂停…") }

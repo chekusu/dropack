@@ -29,8 +29,10 @@ actor MediaThumbnailLoader: MediaThumbnailGenerating {
         switch kind {
         case .photo:
             result = autoreleasepool {
-                guard let source = CGImageSourceCreateWithURL(fileURL as CFURL,
-                    [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+                var options: [CFString: Any] = [kCGImageSourceShouldCache: false]
+                // Camera .THM clip previews are JPEGs with their own extension.
+                if fileURL.pathExtension.lowercased() == "thm" { options[kCGImageSourceTypeIdentifierHint] = "public.jpeg" }
+                guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, options as CFDictionary) else { return nil }
                 return CGImageSourceCreateThumbnailAtIndex(source, 0, [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceCreateThumbnailWithTransform: true,

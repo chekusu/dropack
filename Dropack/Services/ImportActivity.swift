@@ -14,5 +14,7 @@ final class ImportActivity: ObservableObject {
     @Published var activePreview: ImportPreview?
     @Published var recentSavedPreviews: [ImportPreview] = []
     @Published var savedPreviewSequence: UInt64 = 0
+    /// Folder items listed so far while a source is being opened, in display order.
+    @Published var scanItems: [ImportItem] = []
     var lastSavedPreview: ImportPreview? { recentSavedPreviews.first }
 }

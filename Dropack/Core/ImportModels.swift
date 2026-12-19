@@ -87,6 +87,13 @@ public struct ImportItem: Codable, Identifiable, Equatable, Sendable {
         self.state = state
     }
 
+    /// Oldest capture first; files without a capture date use their modification time.
+    public static func capturedBefore(_ a: ImportItem, _ b: ImportItem) -> Bool {
+        let first = a.creationDate ?? a.modifiedAt ?? .distantPast
+        let second = b.creationDate ?? b.modifiedAt ?? .distantPast
+        return first == second ? a.relativePath < b.relativePath : first < second
+    }
+
     public func hasSameContent(as other: ImportItem) -> Bool {
         id == other.id && relativePath == other.relativePath && kind == other.kind
             && byteCount == other.byteCount && modifiedAt == other.modifiedAt
@@ -180,6 +187,30 @@ public struct ImportJob: Codable, Identifiable, Sendable {
         items[index].errorMessage = nil
         phase = .paused
     }
+
+    /// A one-time import may save only some of its files. A file left out is
+    /// `.skipped` until it is chosen again; saved, failed, uncertain and in-flight
+    /// files never change here. Returns whether anything changed.
+    @discardableResult
+    public mutating func setSelected(_ ids: Set<String>, selected: Bool) -> Bool {
+        guard isOneTimeImport else { return false }
+        var changed = false
+        for index in items.indices where ids.contains(items[index].id) {
+            switch (items[index].state, selected) {
+            case (.pending, false): items[index].state = .skipped; changed = true
+            case (.skipped, true): items[index].state = .pending; changed = true
+            default: break
+            }
+        }
+        // Choosing more files after a finished run makes the import resumable again.
+        if changed, pendingCount > 0, phase == .completed { phase = .paused }
+        return changed
+    }
+
+    /// Files that can still be chosen or left out: not yet saved and not in trouble.
+    public var selectableCount: Int { pendingCount + skippedCount }
+    /// Files this import means to save; progress counts against this, not every file found.
+    public var chosenCount: Int { items.count - skippedCount }
 
     /// Replacement sources must contain exactly the original media list, including duplicate ZIP names.
     public func matchesReplacement(_ candidates: [ImportItem]) -> Bool {
