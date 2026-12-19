@@ -464,6 +464,13 @@ final class PackageController: ObservableObject {
             let ordinal = sequence.next()
             Task { @MainActor [weak self] in
                 guard let self, self.progressToken == token else { return }
+                if update.isLookahead {
+                    // Read ahead of its ZIP turn: only its own badge moves.
+                    guard let assetID = update.assetID, let original = update.originalProgress else { return }
+                    self.activity.receiveOriginal(token: token, packageID: packageID, assetID: assetID,
+                                                  originalProgress: original, sequence: ordinal)
+                    return
+                }
                 self.activity.receive(token: token, completedCount: update.job?.completedCount,
                     totalCount: update.job?.totalCount, stage: update.stage,
                     name: update.name, fraction: update.fraction, readBytes: update.readBytes,

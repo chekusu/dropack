@@ -244,6 +244,65 @@ final class ImportDeduplicationTests: XCTestCase {
         assertEqual(await writer.attemptCount(), 1)
     }
 
+    func testFolderImportPreparesNextItemsDuringSaveAndStillSavesInOrder() async throws {
+        let folder = root.appendingPathComponent("camera-card", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let marker = "lookahead-\(UUID().uuidString)"
+        for index in 0..<6 {
+            try Data("\(marker)-\(index)".utf8).write(to: folder.appendingPathComponent(String(format: "IMG_%04d.JPG", index)))
+        }
+        let writer = OrderedImportWriter(marker: marker)
+        let controller = ImportController(checkpoint: checkpoint, photoWriter: writer)
+        assertTrue(await controller.selectSource(folder))
+        XCTAssertEqual(controller.delaySeconds, 0, "New tasks save continuously")
+        controller.start(); try await settle(controller)
+        let job = try XCTUnwrap(controller.job)
+        XCTAssertEqual(job.savedCount, 6, controller.message ?? "")
+        let saved = await writer.paths()
+        XCTAssertEqual(saved, job.items.map(\.relativePath), "Photos still receives items in album order")
+        let preparedAhead = await writer.preparedDuringFirstSave()
+        XCTAssertGreaterThanOrEqual(preparedAhead, 1, "Later items are copied while the first one is saved")
+        assertEqual(await writer.attemptCount(), 6)
+    }
+
+    func testLookaheadHandsOverOnlyMatchingPreparedItemsAndRespectsFreeSpace() async throws {
+        let folder = root.appendingPathComponent("lookahead-card", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for index in 0..<5 {
+            try Data("frame-\(index)".utf8).write(to: folder.appendingPathComponent("DSC_\(index).JPG"))
+        }
+        let service = MediaSourceService()
+        let items = try await service.scan(url: folder, kind: .folder, progress: { _ in }).items
+        XCTAssertEqual(items.count, 5)
+
+        let crowded = ImportLookahead(sourceService: service, sourceURL: folder, kind: .folder, availableBytes: { 0 })
+        crowded.fill(after: 0, items: items)
+        XCTAssertTrue(crowded.preparingIDs.isEmpty, "No read-ahead without room to spare")
+
+        let lookahead = ImportLookahead(sourceService: service, sourceURL: folder, kind: .folder)
+        lookahead.fill(after: 0, items: items)
+        XCTAssertEqual(lookahead.preparingIDs, Set(items[1...3].map(\.id)), "Up to three items ahead")
+        let taken = await lookahead.take(items[1])
+        let prepared = try XCTUnwrap(taken)
+        let expectedBytes = try Data(contentsOf: folder.appendingPathComponent(items[1].relativePath))
+        XCTAssertEqual(try Data(contentsOf: prepared.media.fileURL), expectedBytes)
+        let identity = try await ImportContentHasher().preparedIdentity(item: items[1],
+            fileURL: prepared.media.fileURL, pairedVideoURL: nil)
+        XCTAssertEqual(prepared.identity, identity)
+        var changed = items[2]
+        changed.byteCount += 1
+        let mismatch = await lookahead.take(changed)
+        XCTAssertNil(mismatch, "A prepared copy is handed over only for the same journal item")
+        let neverStarted = await lookahead.take(items[4])
+        XCTAssertNil(neverStarted)
+        await lookahead.drain()
+        XCTAssertTrue(lookahead.preparingIDs.isEmpty)
+        await service.cleanup(prepared.media)
+        // Drained raw-file copies stay resumable; this fixture has no next run.
+        try await service.cleanupResumableFiles(for: ImportJob(
+            source: .init(kind: .folder, name: folder.lastPathComponent, bookmark: Data()), items: items))
+    }
+
     private func assertTrue(_ value: Bool, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(value, file: file, line: line)
     }
@@ -296,4 +355,32 @@ private actor CountingImportWriter: PhotoLibraryWriting {
         return "test-confirmed-\(attempts)"
     }
     func attemptCount() -> Int { attempts }
+}
+
+/// Records the order of Photos saves. During the first save it waits briefly
+/// and counts later items already staged next to it.
+private actor OrderedImportWriter: PhotoLibraryWriting {
+    private let marker: String
+    private var saved: [String] = []
+    private var preparedAhead = 0
+    init(marker: String) { self.marker = marker }
+    func authorize() async throws {}
+    func save(item: ImportItem, fileURL: URL, pairedVideoURL: URL?) async throws -> String? {
+        if saved.isEmpty {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            let staged = (try? FileManager.default.contentsOfDirectory(at: fileURL.deletingLastPathComponent(),
+                                                                      includingPropertiesForKeys: nil)) ?? []
+            let current = (try? Data(contentsOf: fileURL)) ?? Data()
+            preparedAhead = staged.filter { url in
+                guard url.standardizedFileURL != fileURL.standardizedFileURL,
+                      let data = try? Data(contentsOf: url), data.count < 4096, data != current else { return false }
+                return String(decoding: data, as: UTF8.self).hasPrefix(marker)
+            }.count
+        }
+        saved.append(item.relativePath)
+        return "ordered-\(saved.count)"
+    }
+    func paths() -> [String] { saved }
+    func preparedDuringFirstSave() -> Int { preparedAhead }
+    func attemptCount() -> Int { saved.count }
 }
