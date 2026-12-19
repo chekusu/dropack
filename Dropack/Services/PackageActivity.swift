@@ -141,6 +141,32 @@ final class PackageActivity: ObservableObject {
             completedAssetIDs: committedIDs,
             originalProgressByAssetID: originals,
             packingFraction: isOlder ? latest.packingFraction : packingFraction)
+        schedulePublication(token: token)
+    }
+
+    /// An original read ahead of its ZIP turn. It updates that item's badge
+    /// only; the stage, name and fractions keep describing the current item.
+    func receiveOriginal(token: UUID, packageID: UUID? = nil, assetID: String,
+                         originalProgress: PackageOriginalProgress, sequence: UInt64? = nil) {
+        guard self.token == token, acceptsUpdates else { return }
+        if let packageID, let currentID = latest.packageID, packageID != currentID { return }
+        guard !latest.completedAssetIDs.contains(assetID) else { return }
+        if let sequence, sequence <= (originalSequences[assetID] ?? 0) { return }
+        var originals = latest.originalProgressByAssetID
+        originals[assetID] = PackageOriginalProgress(state: originalProgress.state,
+            fraction: originalProgress.fraction,
+            cloudConfirmed: originalProgress.cloudConfirmed || originals[assetID]?.cloudConfirmed == true)
+        if let sequence { originalSequences[assetID] = sequence }
+        latest = PackageActivitySnapshot(
+            completedCount: latest.completedCount, totalCount: latest.totalCount,
+            stage: latest.stage, name: latest.name, fraction: latest.fraction, readBytes: latest.readBytes,
+            packageID: latest.packageID ?? packageID, assetID: latest.assetID,
+            completedAssetIDs: latest.completedAssetIDs, originalProgressByAssetID: originals,
+            packingFraction: latest.packingFraction)
+        schedulePublication(token: token)
+    }
+
+    private func schedulePublication(token: UUID) {
         guard latest != snapshot else { return }
 
         let elapsed = lastPublication.map { $0.duration(to: clock.now) } ?? interval

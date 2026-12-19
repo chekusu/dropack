@@ -250,6 +250,44 @@ final class PackageActivityTests: XCTestCase {
         XCTAssertEqual(activity.snapshot.packingFraction, 0.3)
     }
 
+    func testLookaheadOriginalMovesOnlyItsOwnBadge() {
+        let activity = PackageActivity(interval: .zero)
+        let token = UUID(), packageID = UUID()
+        activity.begin(token: token, initial: .init(totalCount: 3, packageID: packageID))
+        activity.receive(token: token, stage: "正在打包", name: "first.heic", fraction: 0.4,
+            packageID: packageID, assetID: "first", originalProgress: .ready,
+            packingFraction: 0.4, sequence: 10)
+        activity.receiveOriginal(token: token, packageID: packageID, assetID: "second",
+            originalProgress: .init(state: .downloading, fraction: 0.6, cloudConfirmed: true), sequence: 12)
+        activity.receiveOriginal(token: token, packageID: packageID, assetID: "second",
+            originalProgress: .init(state: .downloading, fraction: 0.2, cloudConfirmed: true), sequence: 11)
+        XCTAssertEqual(activity.snapshot.assetID, "first")
+        XCTAssertEqual(activity.snapshot.stage, "正在打包")
+        XCTAssertEqual(activity.snapshot.name, "first.heic")
+        XCTAssertEqual(activity.snapshot.fraction, 0.4)
+        XCTAssertEqual(activity.snapshot.packingFraction, 0.4)
+        XCTAssertEqual(activity.snapshot.originalProgressByAssetID["second"]?.fraction, 0.6)
+        XCTAssertEqual(activity.snapshot.originalProgressByAssetID["second"]?.cloudConfirmed, true)
+
+        // Its later turn keeps the cloud fact; once committed, a late read-ahead
+        // callback cannot bring a transient badge back.
+        activity.receive(token: token, stage: "读取原片", name: "second.mov", fraction: 0,
+            packageID: packageID, assetID: "second", originalProgress: .init(state: .preparing), sequence: 13)
+        XCTAssertEqual(activity.snapshot.originalProgressByAssetID["second"]?.cloudConfirmed, true)
+        activity.receive(token: token, completedCount: 2, totalCount: 3, stage: "正在打包", name: "", fraction: 1,
+            packageID: packageID, assetID: "second", completedAssetIDs: ["first", "second"], sequence: 20)
+        activity.receiveOriginal(token: token, packageID: packageID, assetID: "second",
+            originalProgress: .ready, sequence: 21)
+        XCTAssertNil(activity.snapshot.originalProgressByAssetID["second"])
+        activity.receiveOriginal(token: token, packageID: UUID(), assetID: "third",
+            originalProgress: .ready, sequence: 22)
+        XCTAssertNil(activity.snapshot.originalProgressByAssetID["third"], "Another album's callback is ignored")
+        activity.suspend(token: token)
+        activity.receiveOriginal(token: token, packageID: packageID, assetID: "third",
+            originalProgress: .ready, sequence: 23)
+        XCTAssertNil(activity.snapshot.originalProgressByAssetID["third"], "Pausing stops read-ahead callbacks")
+    }
+
     func testPauseFinishDropsVolatileOriginalStateAndOldCallbacksCannotRestoreIt() {
         let activity = PackageActivity(interval: .zero)
         let token = UUID(), packageID = UUID()

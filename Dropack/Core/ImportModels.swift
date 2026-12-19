@@ -141,7 +141,7 @@ public struct ImportJob: Codable, Identifiable, Sendable {
         }
     }
 
-    public init(source: SourceDescriptor, items: [ImportItem], delaySeconds: Double = 0.5) {
+    public init(source: SourceDescriptor, items: [ImportItem], delaySeconds: Double = 0) {
         self.id = UUID(); self.createdAt = Date(); self.source = source; self.items = items
         self.phase = .ready; self.delaySeconds = delaySeconds
         self.isAlbumUpdate = false
