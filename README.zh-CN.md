@@ -18,6 +18,23 @@
 
 最低系统版本为 iOS / iPadOS 17。素材处理在本机进行，无需 Dropack 账户。iCloud、AirDrop、文件提供者及检查更新可能使用网络。
 
+## 常见问题
+
+**怎么用隔空投送一次发几百张原图和视频给另一台 iPhone？**
+在 Dropack 里把它们打成一个 `.dropack` 相册文件，用隔空投送只发这一个文件。另一台 iPhone 或 iPad 用 Dropack 打开，点“同步到相册”，就会逐项存入相册，有进度，已存过的会跳过。隔空投送本身不变：Dropack 不会让它变快，也不能续传中断的隔空投送。[指南](https://dropack.app/guides/airdrop-many-photos/)
+
+**大压缩包里的照片和视频怎么存进相册？**
+“文件”App 解压后只会得到“文件”里的一个文件夹，不会进相册。在 Dropack 里点“收取”并选择这个 ZIP，它会逐项解出并存入相册，有缩略图和进度，暂停后可以继续。只支持普通的未加密 ZIP，不支持加密和分卷压缩包。[指南](https://dropack.app/guides/large-zip-to-photos/)
+
+**怎么把 SD 卡或 U 盘里的视频导入 iPhone 相册，并且看到进度？**
+接上读卡器、U 盘或 SSD，在 Dropack 里点“收取”，在“文件”中选择它的文件夹。Dropack 会逐项存入相册并显示进度，已存过的会跳过。[指南](https://dropack.app/guides/sd-card-usb-to-photos/)
+
+**`.dropack` 是什么文件，怎么打开？**
+用 Dropack 做的分享相册：原始照片、视频和相册信息在一个文件里。在 iPhone 或 iPad 上用 Dropack 打开（[App Store](https://apps.apple.com/app/id6822189862) 免费下载），看过相册后点“同步到相册”。对方没有 Dropack 时，可以改为导出普通 ZIP。[指南](https://dropack.app/guides/dropack-file/)
+
+**能不经过云端，把带拍摄时间和地点的原图发给别人吗？**
+可以。打包保留原始文件、不转码，拍摄时间和地点（如果有）会随文件一起过去。打包和保存都在本机完成，不需要 Dropack 账户，文件不经过 Dropack 的服务器。
+
 ## 本地构建
 
 需要 macOS、**Xcode 26 或更新版本**和 Python 3。App 使用 Swift / SwiftUI；本地构建不需要 Expo 或 Node.js。
