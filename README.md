@@ -19,6 +19,25 @@ A native iPhone and iPad app for packaging original photos and videos, sharing t
 
 Dropack runs on **iOS / iPadOS 17 or later** and includes 16 languages. Processing happens on the device; there is no Dropack account or file-upload backend. iCloud, AirDrop, Files providers, and update checks can use the network.
 
+## Common questions
+
+**How do I AirDrop hundreds of original photos and videos to another iPhone?**
+Pack them in Dropack into one `.dropack` album file and send that single file with AirDrop. On the other iPhone or iPad, open it in Dropack and tap Sync to Photos: the items are saved into Photos one by one, with progress, and items already saved are skipped. AirDrop itself is unchanged: Dropack does not make it faster or resume an interrupted transfer. [Guide](https://dropack.app/en/guides/airdrop-many-photos/)
+
+**How do I get the photos and videos from a large ZIP into the Photos app?**
+The Files app unzips into a folder in Files, not into Photos. In Dropack, tap Receive and choose the ZIP: it extracts the items one by one and saves each into Photos, with thumbnails and progress, and can continue after a pause. Ordinary unencrypted ZIPs only; encrypted and split archives are not supported. [Guide](https://dropack.app/en/guides/large-zip-to-photos/)
+
+**How do I import videos from an SD card or USB drive into iPhone Photos with progress?**
+Connect the card reader, USB drive or SSD, tap Receive in Dropack and choose its folder in Files. Dropack saves the photos and videos into the Photos library item by item, with progress, and skips items it already saved. [Guide](https://dropack.app/en/guides/sd-card-usb-to-photos/)
+
+**What is a `.dropack` file, and how do I open it?**
+A shared album made with Dropack: the original photos and videos and the album's details in one file. Open it with Dropack on iPhone or iPad (free on the [App Store](https://apps.apple.com/app/id6822189862)), review the album, then tap Sync to Photos. For a recipient without Dropack, export a standard ZIP instead. [Guide](https://dropack.app/en/guides/dropack-file/)
+
+**Can I send full-quality originals, with their dates and locations, without uploading them to the cloud?**
+Yes. Packaging keeps the original files without transcoding, so capture dates and locations travel with them when present. Packing and saving happen on the device, there is no Dropack account, and nothing passes through Dropack servers.
+
+The guides are also available in [简体中文](https://dropack.app/guides/airdrop-many-photos/) and [日本語](https://dropack.app/ja/guides/airdrop-many-photos/).
+
 ## Build
 
 You need a Mac, **Xcode 26 or later** (the source uses the iOS 26 background-processing APIs behind availability checks), and Python 3 for project/resource maintenance. The app itself is Swift / SwiftUI; Expo and Node.js are not required to build it.
