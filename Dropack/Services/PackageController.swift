@@ -53,7 +53,7 @@ final class PackageController: ObservableObject {
             guard let self else { return }
             defer { self.finishOperation() }
 #if DEBUG
-            await LoadingHold.wait()
+            if hasStoredPackages { await LoadingHold.wait() }
 #endif
             do {
                 let result = try await service.restore()

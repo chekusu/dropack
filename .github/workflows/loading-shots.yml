@@ -1,0 +1,67 @@
+name: Loading shots (temporary)
+
+# Removed from the branch before it merges: screenshots for review only.
+on:
+  push:
+    branches: [claude/project-thread-de9k8t]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: loading-shots
+  cancel-in-progress: true
+
+jobs:
+  shots:
+    runs-on: hayabuild-macos
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          set -o pipefail
+          DD="${CI_DERIVED_DATA:-build/DerivedData}"; echo "DD=$DD" >> "$GITHUB_ENV"
+          xcodebuild build-for-testing -project Dropack.xcodeproj -scheme Dropack -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO 2>&1 | grep --line-buffered -E "error:|warning: .*(Skeleton|AlbumMediaPreview|ContentView|Library|ShareAlbum)|BUILD"
+      - name: Screens
+        run: |
+          RUNTIME=$(xcrun simctl list runtimes -j | python3 -c "import json,sys;print([r['identifier'] for r in json.load(sys.stdin)['runtimes'] if r['isAvailable'] and r['platform']=='iOS'][-1])")
+          UDID=$(xcrun simctl create dropack-shots-$$ "iPhone 17" "$RUNTIME"); echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot $UDID; xcrun simctl bootstatus $UDID >/dev/null
+          xcrun simctl status_bar $UDID override --time 9:41 --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
+          run() { # name, tests...
+            local name=$1; shift
+            xcodebuild test-without-building -project Dropack.xcodeproj -scheme Dropack -destination "platform=iOS Simulator,id=$UDID" \
+              -derivedDataPath "$DD" -resultBundlePath "shots/$name.xcresult" -test-timeouts-enabled NO -collect-test-diagnostics never "$@" > "shots/$name.log" 2>&1
+            local r=$?
+            grep -E "error:|Test Case.*(passed|failed)|Executed|TEST " "shots/$name.log" | cut -c1-600 | tail -120
+            return $r
+          }
+          mkdir -p shots; code=0
+          T=DropackUITests/DropackUITests
+          run screens -only-testing:$T/testLoadingPlaceholdersLight -only-testing:$T/testLoadingPlaceholdersDark || code=1
+          xcrun simctl spawn $UDID defaults write com.apple.Accessibility ReduceMotionEnabled -bool true
+          run still -only-testing:$T/testLoadingPlaceholdersLight || code=1
+          xcrun simctl spawn $UDID defaults write com.apple.Accessibility ReduceMotionEnabled -bool false
+          for name in screens still; do
+            xcrun xcresulttool export attachments --path "shots/$name.xcresult" --output-path "shots/$name" || true
+          done
+          rm -rf shots/*.xcresult
+          exit $code
+      - name: Integration tests
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building -project Dropack.xcodeproj -scheme Dropack -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath "$DD" -test-timeouts-enabled YES -only-testing:DropackIntegrationTests 2>&1 \
+            | grep --line-buffered -E "error:|Test Case.*(failed|passed)|Executed|TEST" | cut -c1-400
+      - name: Remove the simulator
+        if: always()
+        run: xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: loading-shots
+          path: shots
+          retention-days: 3
