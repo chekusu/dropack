@@ -184,7 +184,7 @@ final class PackageController: ObservableObject {
     /// PHPicker supplies private resource access even with denied/limited library
     /// permission. Full Photos access is optional and only enables linked albums.
     func requestPhotoAccess() async -> Bool {
-        guard !isBusy else { return false }
+        guard !isBusy || isLoadingLibrary else { return false }
         message = nil
         return true
     }

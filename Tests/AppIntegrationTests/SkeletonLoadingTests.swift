@@ -63,17 +63,23 @@ final class SkeletonLoadingTests: XCTestCase {
         let controller = PackageController(service: service)
         try await waitUntilIdle(controller)
         XCTAssertEqual(controller.library.count, 2)
+        let summary = AlbumDetailText.summary(PackageLibraryEntry(job: job))
 
         for size in [DynamicTypeSize.large, .xxxLarge] {
-            for width: CGFloat in [327, 382] {
-                let rows = height(PackageLibraryView(package: controller, onOpen: { _ in }), width: width, size: size)
-                XCTAssertEqual(height(PackageLibrarySkeleton(count: 2), width: width, size: size), rows, accuracy: 1)
-
+            // The narrowest width wraps the summary whatever this device is called.
+            for width: CGFloat in [220, 327, 382] {
+                if width > 220 {
+                    let rows = height(PackageLibraryView(package: controller, onOpen: { _ in }), width: width, size: size)
+                    XCTAssertEqual(height(PackageLibrarySkeleton(count: 2), width: width, size: size), rows, accuracy: 1)
+                }
                 let page = PackageLibraryDetailView(package: controller, packageID: job.id, onShare: { _ in }, onResume: {},
                     onDelete: {}, onRename: {}, onReselect: {}, onDetails: {}, onUpdated: { _ in },
                     onPreview: { _, _ in }, actionsDisabled: false)
-                XCTAssertEqual(height(AlbumDetailSkeleton(count: 7), width: width, size: size),
-                               height(page, width: width, size: size), accuracy: 1)
+                let loaded = height(page, width: width, size: size)
+                XCTAssertEqual(height(AlbumDetailSkeleton(count: 7, summary: summary), width: width, size: size),
+                               loaded, accuracy: 1)
+                XCTAssertEqual(height(AlbumDetailSkeleton(count: 7, title: job.displayTitle, summary: summary),
+                                      width: width, size: size), loaded, accuracy: 1)
             }
         }
     }

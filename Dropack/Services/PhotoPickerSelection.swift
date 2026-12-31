@@ -18,6 +18,18 @@ struct PhotoPickerSelection: @unchecked Sendable {
     let items: [Item]
     var isEmpty: Bool { items.isEmpty }
     var count: Int { items.count }
+    /// Capture dates that can be read at once, from the first few hundred items.
+    /// Empty without Photos access, as an album's dates then are until its files are read.
+    var knownCaptureDates: [Date] {
+        guard [.authorized, .limited].contains(PHPhotoLibrary.authorizationStatus(for: .readWrite)) else { return [] }
+        let identifiers = items.prefix(300).compactMap(\.assetIdentifier)
+        guard !identifiers.isEmpty else { return [] }
+        var dates: [Date] = []
+        PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil).enumerateObjects { asset, _, _ in
+            if let date = asset.creationDate { dates.append(date) }
+        }
+        return dates
+    }
     /// An original in-memory item token is safe even when PHPicker supplied no
     /// local ID. New selections must match exact persisted Photos IDs; position,
     /// filename and count are never enough to rebind an interrupted source.

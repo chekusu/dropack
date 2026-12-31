@@ -53,6 +53,32 @@ struct SkeletonLine: View {
     }
 }
 
+/// Text whose length can be estimated: as many lines as `sample` takes at the
+/// surrounding font, the last one 0.4 of the width. The sample is never shown.
+struct SkeletonParagraph: View {
+    var sample: String
+
+    var body: some View {
+        Text(verbatim: sample)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .hidden()
+            .overlay {
+                // The most single lines that fit is the number of lines the sample has.
+                ViewThatFits(in: .vertical) {
+                    ForEach((1...6).reversed(), id: \.self) { count in
+                        VStack(spacing: 0) {
+                            ForEach(1...count, id: \.self) { line in
+                                SkeletonLine(fraction: line == count ? 0.4 : 1).frame(maxHeight: .infinity)
+                            }
+                        }
+                    }
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
 /// Swaps placeholders for the content in the same place with a short fade.
 struct SkeletonReveal<Placeholder: View, Content: View>: View {
     var isLoading: Bool

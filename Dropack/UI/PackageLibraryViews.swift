@@ -83,7 +83,9 @@ private struct PackageLibraryRowLayout<Cover: View, Title: View, Details: View>:
         let side: CGFloat = dynamicTypeSize.isAccessibilitySize ? 64 : 80
         HStack(alignment: .center, spacing: 16) {
             cover.frame(width: side, height: side)
-            VStack(alignment: .leading, spacing: 6) {
+            // Tight enough for a two-line title to stay within the cover's height,
+            // so cards and their placeholders are equally tall.
+            VStack(alignment: .leading, spacing: 4) {
                 title.font(.headline)
                 details.font(.caption)
             }
@@ -139,10 +141,12 @@ private struct AlbumHeaderLayout<Title: View, Summary: View>: View {
 }
 
 /// Stands in for an album page while the album is being created from a known
-/// number of chosen files. `title` is set when an existing album is refilled.
+/// number of chosen files. `title` is set when an existing album is refilled;
+/// `summary` is then its real summary, otherwise the one it is expected to get.
 struct AlbumDetailSkeleton: View {
     var count: Int
     var title: String?
+    var summary: String
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -155,7 +159,11 @@ struct AlbumDetailSkeleton: View {
                     SkeletonLine(fraction: 0.6)
                 }
             } summary: {
-                SkeletonLine(fraction: 0.4)
+                if title != nil {
+                    Text(summary).fixedSize(horizontal: false, vertical: true).skeletonKnown()
+                } else {
+                    SkeletonParagraph(sample: summary)
+                }
             }
             LazyVGrid(columns: ImportGridLayout.columns(dynamicTypeSize: dynamicTypeSize,
                                                         horizontalSizeClass: horizontalSizeClass), spacing: 8) {
@@ -325,9 +333,7 @@ struct PackageLibraryDetailView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("albumTitle")
         } summary: {
-            Text(AlbumDetailText.summary(media: PackageLibraryText.mediaSummary(entry),
-                dates: entry.assets.compactMap { $0.captureDate ?? $0.manifestItem?.creationDate },
-                senderName: entry.job.album?.senderName))
+            Text(AlbumDetailText.summary(entry))
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("albumSummary")
         }
@@ -653,6 +659,14 @@ private struct PackageLibraryPrimaryButtonStyle: ButtonStyle {
             .frame(minHeight: 52)
             .background(RelayTheme.accent, in: RoundedRectangle(cornerRadius: 18))
             .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1) : 0.45)
+    }
+}
+
+extension AlbumDetailText {
+    static func summary(_ entry: PackageLibraryEntry) -> String {
+        summary(media: PackageLibraryText.mediaSummary(entry),
+                dates: entry.assets.compactMap { $0.captureDate ?? $0.manifestItem?.creationDate },
+                senderName: entry.job.album?.senderName)
     }
 }
 

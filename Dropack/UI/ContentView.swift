@@ -63,6 +63,7 @@ struct ContentView: View {
     @State private var creatingPackage = false
     @State private var creatingCount = 0
     @State private var creatingTitle: String?
+    @State private var creatingSummary = ""
     /// The album whose page takes over from the placeholder page in place.
     @State private var revealingAlbumID: UUID?
     @AppStorage(AlbumLibrarySection.sentCountKey) private var lastSentCount = 0
@@ -71,6 +72,11 @@ struct ContentView: View {
     @State private var taskCoverAssetID: String?
 
     private var working: Bool { controller.isBusy || controller.isPreparing || package.isBusy || creatingPackage }
+    /// Choosing what to send or open is safe while the stored albums are still
+    /// being read; the choice itself waits for that to end.
+    private var choosingBlocked: Bool {
+        controller.isBusy || controller.isPreparing || creatingPackage || (package.isBusy && !package.isLoadingLibrary)
+    }
 
     private var navigationContent: some View {
         VStack(spacing: 0) {
@@ -125,7 +131,7 @@ struct ContentView: View {
                             case let .package(albumID):
                                 if let id = packageSnapshotID(for: albumID) {
                                     AlbumPageReveal(isCovered: revealingAlbumID == albumID,
-                                                    skeleton: AlbumDetailSkeleton(count: creatingCount, title: creatingTitle),
+                                                    skeleton: AlbumDetailSkeleton(count: creatingCount, title: creatingTitle, summary: creatingSummary),
                                                     onReveal: { revealingAlbumID = nil }) {
                                         PackageLibraryDetailView(package: package, packageID: id,
                                             onShare: { shareArchive($0, packageID: id) },
@@ -298,7 +304,18 @@ struct ContentView: View {
 
     @ViewBuilder private var preparingAlbumPage: some View {
         if creatingPackage || package.isBusy {
-            AlbumDetailSkeleton(count: creatingCount, title: creatingTitle)
+            AlbumDetailSkeleton(count: creatingCount, title: creatingTitle, summary: creatingSummary)
+                .toolbar {
+                    // The album's own buttons, so the bar does not change when it opens.
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button {} label: { Image(systemName: "plus") }
+                            .disabled(true).accessibilityLabel(L10n.tr("添加到相册"))
+                        Button {} label: { Image(systemName: "ellipsis.circle") }
+                            .disabled(true).accessibilityLabel(L10n.tr("相册选项"))
+                        Button {} label: { Image(systemName: "square.and.arrow.up") }
+                            .disabled(true).accessibilityLabel(L10n.tr("分享相册"))
+                    }
+                }
         } else {
             VStack(alignment: .leading, spacing: 16) {
                 Label(L10n.tr(package.message ?? "未能打开所选文件，请重新选择。"), systemImage: "exclamationmark.circle")
@@ -419,6 +436,7 @@ struct ContentView: View {
         .onChange(of: package.isBusy) { _, busy in
             if !busy {
                 refreshAvailableSpace(); resumePendingOpen()
+                if pendingPhotos != nil || !pendingSendFiles.isEmpty { consumeDismissedSelection() }
                 openIncomingWhenReady(); openActivityWhenReady(); openAlbumLinkWhenReady()
             }
         }
@@ -536,10 +554,10 @@ struct ContentView: View {
                 VStack(spacing: 12) {
                     actionRow(L10n.tr("发送"), subtitle: L10n.tr("选择照片或文件"), symbol: "arrow.up.right", primary: true) {
                         beginNewSend()
-                    }.disabled(working || requestingPhotos).accessibilityIdentifier("sendPhotosButton")
+                    }.disabled(choosingBlocked || requestingPhotos).accessibilityIdentifier("sendPhotosButton")
                     actionRow(L10n.tr("收取"), subtitle: L10n.tr("打开分享相册或文件"), symbol: "arrow.down.left", primary: false) {
                         chooseFiles(.mediaFile)
-                    }.disabled(working || requestingPhotos).accessibilityIdentifier("importPackageButton")
+                    }.disabled(choosingBlocked || requestingPhotos).accessibilityIdentifier("importPackageButton")
                 }
                 libraryRow
                 if !hasUnfinishedImport, let job = controller.job {
@@ -731,7 +749,7 @@ struct ContentView: View {
     }
 
     private func beginNewSend() {
-        guard !working, !requestingPhotos else { return }
+        guard !choosingBlocked, !requestingPhotos else { return }
         pendingReselectionID = nil
         sendDraftID = UUID()
         sendJobID = nil
@@ -837,7 +855,7 @@ struct ContentView: View {
     }
 
     private func chooseFiles(_ kind: SourceKind) {
-        guard !working, !requestingPhotos else { return }
+        guard !choosingBlocked, !requestingPhotos else { return }
         activeSheet = .source(kind, relink: false)
     }
 
@@ -899,13 +917,13 @@ struct ContentView: View {
     }
 
     private func choosePhotos() {
-        guard !working, !requestingPhotos else { return }
+        guard !choosingBlocked, !requestingPhotos else { return }
         uiMessage = nil
         requestingPhotos = true
         Task {
             let allowed = await package.requestPhotoAccess()
             requestingPhotos = false
-            guard allowed, !working, scenePhase != .background else { return }
+            guard allowed, !choosingBlocked, scenePhase != .background else { return }
             activeSheet = .photos
         }
     }
@@ -921,7 +939,7 @@ struct ContentView: View {
         if let choice = pendingSendSource {
             pendingSendSource = nil
             if choice == .photos { choosePhotos() }
-            else if !working { activeSheet = .sendFiles }
+            else if !choosingBlocked { activeSheet = .sendFiles }
             return
         }
         resumePendingOpen()
@@ -977,6 +995,9 @@ struct ContentView: View {
         let refilled = pendingReselectionID.flatMap { id in package.library.first { $0.id == id } }
         creatingCount = refilled?.totalCount ?? selection.count
         creatingTitle = refilled?.displayTitle
+        creatingSummary = refilled.map { AlbumDetailText.summary($0) } ?? AlbumDetailText.summary(
+            media: L10n.tr("%@ 张照片", String(selection.count)), dates: selection.knownCaptureDates,
+            senderName: PhotoPackageService.senderName)
         sendJobID = nil
         creatingPackage = true
         navigate(.preparingAlbum, renew: true)
@@ -1006,6 +1027,9 @@ struct ContentView: View {
         pendingSendFiles = []
         creatingCount = sources.count
         creatingTitle = nil
+        creatingSummary = AlbumDetailText.summary(media: L10n.tr("%@ 张照片", String(sources.count)),
+            dates: sources.prefix(300).compactMap { try? $0.url.resourceValues(forKeys: [.creationDateKey]).creationDate },
+            senderName: PhotoPackageService.senderName)
         creatingPackage = true
         navigate(.preparingAlbum, renew: true)
         uiMessage = nil

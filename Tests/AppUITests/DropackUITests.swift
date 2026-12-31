@@ -387,19 +387,7 @@ final class DropackUITests: XCTestCase {
         app.launchArguments = app.launchArguments.map { $0 == "system" ? theme : $0 }
             + ["-dropack.didCompleteOnboarding", "YES", "-dropack-hold-loading", "30"]
         app.launch()
-        let send = app.buttons["sendPhotosButton"]
-        XCTAssertTrue(send.waitForExistence(timeout: 60))
-        waitUntil("enabled == true", for: send, timeout: 60)
-        send.tap()
-        XCTAssertTrue(app.buttons["sendSourcePhotos"].waitForExistence(timeout: 5))
-        app.buttons["sendSourcePhotos"].tap()
-        allowFullPhotoAccessIfRequested()
-        let photos = app.scrollViews["photosView_content_scroll_view"].images.matching(NSPredicate(
-            format: "identifier == %@ AND (label CONTAINS[c] %@ OR label CONTAINS %@)",
-            "PXGGridLayout-Info", "Photo", "照片"))
-        XCTAssertTrue(photos.element(boundBy: 4).waitForExistence(timeout: 30), boundedHierarchy())
-        for index in 0..<5 { tapObservedThumbnailCenter(photos.element(boundBy: index)) }
-        app.navigationBars.buttons.matching(NSPredicate(format: "label IN %@", ["完成", "Done", "添加", "Add"])).firstMatch.tap()
+        choosePhotosToSend(5)
 
         checkRegion("albumDetailSkeleton", screenshot: "\(theme)-album")
         XCTAssertTrue(app.staticTexts["albumTitle"].waitForExistence(timeout: 60), boundedHierarchy())
@@ -420,17 +408,54 @@ final class DropackUITests: XCTestCase {
         let row = app.buttons["packageLibraryButton"]
         XCTAssertTrue(row.waitForExistence(timeout: 15))
         XCTAssertEqual(row.value as? String, "正在加载")
+        XCTAssertTrue(app.buttons["sendPhotosButton"].isEnabled)
+        XCTAssertTrue(app.buttons["importPackageButton"].isEnabled)
         capture("Loading-\(theme)-home-loading")
         row.tap()
         checkRegion("packageLibrarySkeleton", screenshot: "\(theme)-list")
         XCTAssertFalse(app.descendants(matching: .any)["sentAlbumEmptyState"].firstMatch.exists)
-        let album = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "packageRow-")).firstMatch
+        let album = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "packageRow-")).firstMatch
         XCTAssertTrue(album.waitForExistence(timeout: 60), boundedHierarchy())
         capture("Loading-\(theme)-list-loaded", settle: 3)
         navigateBack()
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         XCTAssertNotEqual(row.value as? String, "正在加载")
         capture("Loading-\(theme)-home-loaded", settle: 2)
+    }
+
+    /// Uses the album the tests above leave on disk, or makes one first.
+    func testPhotosChosenWhileAlbumsLoadBecomeAnAlbum() {
+        app.launchArguments += ["-dropack.didCompleteOnboarding", "YES", "-dropack-hold-loading", "20"]
+        app.launch()
+        let row = app.buttons["packageLibraryButton"]
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        if row.value as? String != "正在加载" {
+            choosePhotosToSend(1)
+            XCTAssertTrue(app.staticTexts["albumTitle"].waitForExistence(timeout: 60), boundedHierarchy())
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(row.waitForExistence(timeout: 15))
+        }
+        choosePhotosToSend(2)
+        XCTAssertTrue(placeholder("albumDetailSkeleton").waitForExistence(timeout: 40), boundedHierarchy())
+        XCTAssertTrue(app.staticTexts["albumTitle"].waitForExistence(timeout: 40), boundedHierarchy())
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "previewAlbumAsset-")).count, 2)
+    }
+
+    private func choosePhotosToSend(_ count: Int) {
+        let send = app.buttons["sendPhotosButton"]
+        XCTAssertTrue(send.waitForExistence(timeout: 60))
+        waitUntil("enabled == true", for: send, timeout: 60)
+        send.tap()
+        XCTAssertTrue(app.buttons["sendSourcePhotos"].waitForExistence(timeout: 5))
+        app.buttons["sendSourcePhotos"].tap()
+        allowFullPhotoAccessIfRequested()
+        let photos = app.scrollViews["photosView_content_scroll_view"].images.matching(NSPredicate(
+            format: "identifier == %@ AND (label CONTAINS[c] %@ OR label CONTAINS %@)",
+            "PXGGridLayout-Info", "Photo", "照片"))
+        XCTAssertTrue(photos.element(boundBy: count - 1).waitForExistence(timeout: 30), boundedHierarchy())
+        for index in 0..<count { tapObservedThumbnailCenter(photos.element(boundBy: index)) }
+        app.navigationBars.buttons.matching(NSPredicate(format: "label IN %@", ["完成", "Done", "添加", "Add"])).firstMatch.tap()
     }
 
     private func placeholder(_ identifier: String) -> XCUIElement {

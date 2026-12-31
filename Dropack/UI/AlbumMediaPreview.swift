@@ -50,6 +50,7 @@ struct AlbumMediaPreview: View {
             .aspectRatio(request.aspectRatio ?? 3 / 4, contentMode: .fit)
             .skeletonRegion()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea(edges: .bottom) // As the viewer does, so both center the photo alike.
             .skeletonAnnouncement()
             .accessibilityValue(model.progress.map(percent) ?? "")
             .accessibilityIdentifier("preparingMediaPreview")
