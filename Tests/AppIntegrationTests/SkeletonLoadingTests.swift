@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import XCTest
 @testable import Dropack
 
@@ -82,6 +83,36 @@ final class SkeletonLoadingTests: XCTestCase {
                                       width: width, size: size), loaded, accuracy: 1)
             }
         }
+    }
+
+    func testANewAlbumsDatesHaveRoomBeforeTheyAreKnown() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = try (0..<2).map { index -> URL in
+            let file = folder.appendingPathComponent("\(index).jpg")
+            try UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8 + index)).jpegData(withCompressionQuality: 0.8) {
+                UIColor.red.setFill(); $0.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+            }.write(to: file)
+            return file
+        }
+        let service = PhotoPackageService(root: root)
+        let job = try await service.create(fileURLs: files)
+        let entry = PackageLibraryEntry(job: job)
+        XCTAssertEqual(AlbumDetailText.summary(entry).components(separatedBy: "\n").count, 2)
+
+        let controller = PackageController(service: service)
+        try await waitUntilIdle(controller)
+        let page = PackageLibraryDetailView(package: controller, packageID: job.id, onShare: { _ in }, onResume: {},
+            onDelete: {}, onRename: {}, onReselect: {}, onDetails: {}, onUpdated: { _ in },
+            onPreview: { _, _ in }, actionsDisabled: false)
+        XCTAssertEqual(height(AlbumDetailSkeleton(count: 2, summary: AlbumDetailText.expectedSummary(count: 2)), width: 354, size: .large),
+                       height(page, width: 354, size: .large), accuracy: 1)
+
+        var undated = job
+        for index in undated.assets.indices { undated.assets[index].captureDate = nil }
+        XCTAssertEqual(AlbumDetailText.summary(PackageLibraryEntry(job: undated), isReadingDates: true)
+            .components(separatedBy: "\n").count, 2, "The line is kept while dates are being read.")
     }
 
     private func height<Content: View>(_ view: Content, width: CGFloat, size: DynamicTypeSize) -> CGFloat {

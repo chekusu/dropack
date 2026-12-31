@@ -393,12 +393,19 @@ enum AlbumDetailText {
         return first == last ? first : "\(first) – \(last)"
     }
 
-    static func summary(media: String, dates: [Date], senderName: String?) -> String {
-        var parts: [String] = []
-        if let date = captureDates(dates) { parts.append(date) }
-        if let sender = sender(senderName) { parts.append(L10n.tr("来自 %@", sender)) }
-        parts.append(media)
-        return parts.joined(separator: " · ")
+    /// The dates have a line of their own: they are often read last, and the
+    /// rest of the page must not move when they arrive.
+    static func summary(media: String, dates: [Date], senderName: String?, isReadingDates: Bool = false) -> String {
+        let source = [sender(senderName).map { L10n.tr("来自 %@", $0) }, media].compactMap { $0 }.joined(separator: " · ")
+        return [captureDates(dates) ?? (isReadingDates ? " " : nil), source].compactMap { $0 }.joined(separator: "\n")
+    }
+
+    /// As long as the summary a new album usually gets, to size its placeholder.
+    @MainActor static func expectedSummary(count: Int) -> String {
+        let now = Date()
+        return summary(media: L10n.tr("%@ 张照片", String(count)),
+                       dates: count > 1 ? [now.addingTimeInterval(-3 * 86_400), now] : [now],
+                       senderName: PhotoPackageService.senderName)
     }
 }
 

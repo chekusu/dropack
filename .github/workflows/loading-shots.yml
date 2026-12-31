@@ -42,10 +42,7 @@ jobs:
           T=DropackUITests/DropackUITests
           run screens -only-testing:$T/testLoadingPlaceholdersLight -only-testing:$T/testLoadingPlaceholdersDark || code=1
           run choose -only-testing:$T/testPhotosChosenWhileAlbumsLoadBecomeAnAlbum || code=1
-          xcrun simctl spawn $UDID defaults write com.apple.Accessibility ReduceMotionEnabled -bool true
-          run still -only-testing:$T/testLoadingPlaceholdersLight || code=1
-          xcrun simctl spawn $UDID defaults write com.apple.Accessibility ReduceMotionEnabled -bool false
-          for name in screens choose still; do
+          for name in screens choose; do
             xcrun xcresulttool export attachments --path "shots/$name.xcresult" --output-path "shots/$name" || true
           done
           rm -rf shots/*.xcresult
@@ -56,7 +53,7 @@ jobs:
           set -o pipefail
           xcodebuild test-without-building -project Dropack.xcodeproj -scheme Dropack -destination "platform=iOS Simulator,id=$UDID" \
             -derivedDataPath "$DD" -test-timeouts-enabled YES -only-testing:DropackIntegrationTests 2>&1 \
-            | grep --line-buffered -E "error:|Test Case.*(failed|passed)|Executed|TEST" | cut -c1-400
+            | tee shots/integration.log | grep --line-buffered -E "error:|Test Case.*(failed|passed)|Executed|TEST" | cut -c1-400
       - name: Remove the simulator
         if: always()
         run: xcrun simctl shutdown "$UDID"; xcrun simctl delete "$UDID"

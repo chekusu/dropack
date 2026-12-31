@@ -995,9 +995,7 @@ struct ContentView: View {
         let refilled = pendingReselectionID.flatMap { id in package.library.first { $0.id == id } }
         creatingCount = refilled?.totalCount ?? selection.count
         creatingTitle = refilled?.displayTitle
-        creatingSummary = refilled.map { AlbumDetailText.summary($0) } ?? AlbumDetailText.summary(
-            media: L10n.tr("%@ 张照片", String(selection.count)), dates: selection.knownCaptureDates,
-            senderName: PhotoPackageService.senderName)
+        creatingSummary = refilled.map { AlbumDetailText.summary($0) } ?? AlbumDetailText.expectedSummary(count: selection.count)
         sendJobID = nil
         creatingPackage = true
         navigate(.preparingAlbum, renew: true)
@@ -1027,9 +1025,7 @@ struct ContentView: View {
         pendingSendFiles = []
         creatingCount = sources.count
         creatingTitle = nil
-        creatingSummary = AlbumDetailText.summary(media: L10n.tr("%@ 张照片", String(sources.count)),
-            dates: sources.prefix(300).compactMap { try? $0.url.resourceValues(forKeys: [.creationDateKey]).creationDate },
-            senderName: PhotoPackageService.senderName)
+        creatingSummary = AlbumDetailText.expectedSummary(count: sources.count)
         creatingPackage = true
         navigate(.preparingAlbum, renew: true)
         uiMessage = nil

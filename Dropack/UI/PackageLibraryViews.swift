@@ -162,7 +162,7 @@ struct AlbumDetailSkeleton: View {
                 if title != nil {
                     Text(summary).fixedSize(horizontal: false, vertical: true).skeletonKnown()
                 } else {
-                    SkeletonParagraph(sample: summary)
+                    SkeletonLines(sample: summary)
                 }
             }
             LazyVGrid(columns: ImportGridLayout.columns(dynamicTypeSize: dynamicTypeSize,
@@ -327,14 +327,25 @@ struct PackageLibraryDetailView: View {
         .onChange(of: pendingFileSources.map(\.id)) { _, _ in consumeAddSelection() }
     }
 
+    /// Photos chosen without library access show their dates once they are read.
+    private func isReadingDates(_ entry: PackageLibraryEntry) -> Bool {
+        package.isBusy && package.job?.id == entry.id && entry.assets.contains { $0.pickerResourcePending == true }
+            && entry.assets.allSatisfy { $0.captureDate == nil && $0.manifestItem?.creationDate == nil }
+    }
+
     private func header(_ entry: PackageLibraryEntry) -> some View {
-        AlbumHeaderLayout {
+        let isReadingDates = self.isReadingDates(entry)
+        return AlbumHeaderLayout {
             Text(entry.job.displayTitle)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("albumTitle")
         } summary: {
-            Text(AlbumDetailText.summary(entry))
+            Text(AlbumDetailText.summary(entry, isReadingDates: isReadingDates))
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .top) {
+                    if isReadingDates { SkeletonLine(fraction: 0.4).skeletonRegion() }
+                }
                 .accessibilityIdentifier("albumSummary")
         }
         .toolbar {
@@ -663,10 +674,10 @@ private struct PackageLibraryPrimaryButtonStyle: ButtonStyle {
 }
 
 extension AlbumDetailText {
-    static func summary(_ entry: PackageLibraryEntry) -> String {
+    static func summary(_ entry: PackageLibraryEntry, isReadingDates: Bool = false) -> String {
         summary(media: PackageLibraryText.mediaSummary(entry),
                 dates: entry.assets.compactMap { $0.captureDate ?? $0.manifestItem?.creationDate },
-                senderName: entry.job.album?.senderName)
+                senderName: entry.job.album?.senderName, isReadingDates: isReadingDates)
     }
 }
 

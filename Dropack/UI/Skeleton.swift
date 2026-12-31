@@ -53,9 +53,9 @@ struct SkeletonLine: View {
     }
 }
 
-/// Text whose length can be estimated: as many lines as `sample` takes at the
-/// surrounding font, the last one 0.4 of the width. The sample is never shown.
-struct SkeletonParagraph: View {
+/// Secondary text whose length can be estimated: as many lines as `sample`
+/// takes at the surrounding font. The sample itself is never shown.
+struct SkeletonLines: View {
     var sample: String
 
     var body: some View {
@@ -68,8 +68,8 @@ struct SkeletonParagraph: View {
                 ViewThatFits(in: .vertical) {
                     ForEach((1...6).reversed(), id: \.self) { count in
                         VStack(spacing: 0) {
-                            ForEach(1...count, id: \.self) { line in
-                                SkeletonLine(fraction: line == count ? 0.4 : 1).frame(maxHeight: .infinity)
+                            ForEach(0..<count, id: \.self) { _ in
+                                SkeletonLine(fraction: 0.4).frame(maxHeight: .infinity)
                             }
                         }
                     }
