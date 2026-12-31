@@ -38,6 +38,15 @@ final class MediaThumbnailTests: XCTestCase {
         XCTAssertEqual(image.height, MediaThumbnailLoader.maximumPixelSize)
         XCTAssertLessThan(image.width, image.height)
         XCTAssertLessThanOrEqual(image.bytesPerRow * image.height, 600_000)
+
+        let tile = directory.appendingPathComponent("tile.jpg")
+        let output = try XCTUnwrap(CGImageDestinationCreateWithURL(tile as CFURL, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(output, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(output))
+        let ratio = try XCTUnwrap(MediaThumbnailLoader.aspectRatio(of: tile))
+        XCTAssertEqual(ratio, 2.0 / 3, accuracy: 0.01, "The preview placeholder takes the upright photo's shape.")
+        XCTAssertNil(MediaThumbnailLoader.aspectRatio(of: directory.appendingPathComponent("missing.jpg")))
+        XCTAssertNil(MediaThumbnailLoader.aspectRatio(of: nil))
     }
 
     func testVideoUsesSmallFrameAndCorruptMediaRemainsOptional() async throws {

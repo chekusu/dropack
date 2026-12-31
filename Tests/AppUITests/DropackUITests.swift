@@ -377,6 +377,112 @@ final class DropackUITests: XCTestCase {
         let url: URL
         let albumID: UUID
     }
+    /// Every region shows placeholders first and its content second, reads one
+    /// sentence, and moves only while Reduce Motion is off. Screenshots come in
+    /// loading/loaded pairs of the same page.
+    func testLoadingPlaceholdersLight() { checkLoadingPlaceholders(theme: "light") }
+    func testLoadingPlaceholdersDark() { checkLoadingPlaceholders(theme: "dark") }
+
+    private func checkLoadingPlaceholders(theme: String) {
+        app.launchArguments = app.launchArguments.map { $0 == "system" ? theme : $0 }
+            + ["-dropack.didCompleteOnboarding", "YES", "-dropack-hold-loading", "30"]
+        app.launch()
+        choosePhotosToSend(5)
+
+        checkRegion("albumDetailSkeleton", screenshot: "\(theme)-album")
+        XCTAssertTrue(app.staticTexts["albumTitle"].waitForExistence(timeout: 60), boundedHierarchy())
+        XCTAssertFalse(placeholder("albumDetailSkeleton").exists)
+        capture("Loading-\(theme)-album-loaded", settle: 4)
+
+        let tile = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "previewAlbumAsset-")).firstMatch
+        XCTAssertTrue(tile.waitForExistence(timeout: 10))
+        tile.tap()
+        checkRegion("preparingMediaPreview", screenshot: "\(theme)-photo")
+        waitUntil("exists == false", for: placeholder("preparingMediaPreview"), timeout: 60)
+        XCTAssertFalse(app.buttons["retryMediaPreview"].exists)
+        capture("Loading-\(theme)-photo-loaded", settle: 4)
+        app.terminate()
+
+        // Launch with an album on disk: the page is there, its row still loads.
+        app.launch()
+        let row = app.buttons["packageLibraryButton"]
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        XCTAssertEqual(row.value as? String, "正在加载")
+        XCTAssertTrue(app.buttons["sendPhotosButton"].isEnabled)
+        XCTAssertTrue(app.buttons["importPackageButton"].isEnabled)
+        capture("Loading-\(theme)-home-loading")
+        row.tap()
+        checkRegion("packageLibrarySkeleton", screenshot: "\(theme)-list")
+        XCTAssertFalse(app.descendants(matching: .any)["sentAlbumEmptyState"].firstMatch.exists)
+        let album = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "packageRow-")).firstMatch
+        XCTAssertTrue(album.waitForExistence(timeout: 60), boundedHierarchy())
+        capture("Loading-\(theme)-list-loaded", settle: 3)
+        navigateBack()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(row.value as? String, "正在加载")
+        capture("Loading-\(theme)-home-loaded", settle: 2)
+    }
+
+    /// Uses the album the tests above leave on disk, or makes one first.
+    func testPhotosChosenWhileAlbumsLoadBecomeAnAlbum() {
+        app.launchArguments += ["-dropack.didCompleteOnboarding", "YES", "-dropack-hold-loading", "20"]
+        app.launch()
+        let row = app.buttons["packageLibraryButton"]
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        if row.value as? String != "正在加载" {
+            choosePhotosToSend(1)
+            XCTAssertTrue(app.staticTexts["albumTitle"].waitForExistence(timeout: 60), boundedHierarchy())
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(row.waitForExistence(timeout: 15))
+        }
+        choosePhotosToSend(2)
+        XCTAssertTrue(placeholder("albumDetailSkeleton").waitForExistence(timeout: 40), boundedHierarchy())
+        XCTAssertTrue(app.staticTexts["albumTitle"].waitForExistence(timeout: 40), boundedHierarchy())
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "previewAlbumAsset-")).count, 2)
+    }
+
+    private func choosePhotosToSend(_ count: Int) {
+        let send = app.buttons["sendPhotosButton"]
+        XCTAssertTrue(send.waitForExistence(timeout: 60))
+        waitUntil("enabled == true", for: send, timeout: 60)
+        send.tap()
+        XCTAssertTrue(app.buttons["sendSourcePhotos"].waitForExistence(timeout: 5))
+        app.buttons["sendSourcePhotos"].tap()
+        allowFullPhotoAccessIfRequested()
+        let photos = app.scrollViews["photosView_content_scroll_view"].images.matching(NSPredicate(
+            format: "identifier == %@ AND (label CONTAINS[c] %@ OR label CONTAINS %@)",
+            "PXGGridLayout-Info", "Photo", "照片"))
+        XCTAssertTrue(photos.element(boundBy: count - 1).waitForExistence(timeout: 30), boundedHierarchy())
+        for index in 0..<count { tapObservedThumbnailCenter(photos.element(boundBy: index)) }
+        app.navigationBars.buttons.matching(NSPredicate(format: "label IN %@", ["完成", "Done", "添加", "Add"])).firstMatch.tap()
+    }
+
+    private func placeholder(_ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any)[identifier].firstMatch
+    }
+
+    private func checkRegion(_ identifier: String, screenshot: String) {
+        let region = placeholder(identifier)
+        XCTAssertTrue(region.waitForExistence(timeout: 20), boundedHierarchy())
+        // Let the push or sheet that brought the page finish first.
+        Thread.sleep(forTimeInterval: 1.5)
+        capture("Loading-\(screenshot)-loading")
+        XCTAssertEqual(region.label, "正在加载")
+        let announcements = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "正在加载"))
+        XCTAssertEqual(announcements.count, 1, "VoiceOver reads the region once. \(boundedHierarchy())")
+        let frames = (0..<4).map { _ -> Data in
+            Thread.sleep(forTimeInterval: 0.3)
+            return region.screenshot().pngRepresentation
+        }
+        XCTAssertEqual(Set(frames).count == 1, UIAccessibility.isReduceMotionEnabled,
+                       "The highlight moves unless Reduce Motion is on.")
+    }
+
+    private func waitUntil(_ format: String, for element: XCUIElement, timeout: TimeInterval) {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: format), object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, boundedHierarchy())
+    }
 
     /// A real portable v1 manifest is required to make this a shared album.
     /// Merely putting a .dropack suffix on an ordinary ZIP is intentionally not enough.
@@ -568,7 +674,8 @@ final class DropackUITests: XCTestCase {
         else { app.navigationBars.buttons.element(boundBy: 0).tap() }
     }
 
-    private func capture(_ name: String) {
+    private func capture(_ name: String, settle: TimeInterval = 0) {
+        if settle > 0 { Thread.sleep(forTimeInterval: settle) }
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways

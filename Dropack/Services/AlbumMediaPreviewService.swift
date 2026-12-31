@@ -8,6 +8,16 @@ struct AlbumMediaPreviewRequest: Identifiable {
     let id = UUID()
     let title: String
     let source: Source
+    /// Width over height, when a tile of this item has already been drawn.
+    var aspectRatio: CGFloat? = nil
+
+    var isVideo: Bool {
+        switch source {
+        case let .sent(_, asset):
+            return asset.kind == .video || (asset.manifestItem?.photoPath == nil && asset.manifestItem?.videoPath != nil)
+        case let .received(_, item): return item.kind == .video
+        }
+    }
 }
 
 enum AlbumMediaPreviewError: LocalizedError {

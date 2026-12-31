@@ -317,16 +317,17 @@ actor PhotoPackageService {
     }
 
     private func newJob(assetIdentifiers: [String]) async -> PackageJob {
-        // iOS may provide the generic model name unless a special entitlement
-        // is granted. That is still a useful device label; no entitlement or
-        // contact access is needed, and this must not imply verified identity.
-        let senderName = await MainActor.run {
-            ShareAlbumNaming.senderName(deviceName: AppPreferences.shared.sharingName)
-                ?? ShareAlbumNaming.senderName(deviceName: UIDevice.current.name)
-        }
-        var job = PackageJob(assetIdentifiers: assetIdentifiers, senderName: senderName)
+        var job = PackageJob(assetIdentifiers: assetIdentifiers, senderName: await Self.senderName)
         job.phase = .draft; job.packagingRequested = false
         return job
+    }
+
+    /// iOS may provide the generic model name unless a special entitlement
+    /// is granted. That is still a useful device label; no entitlement or
+    /// contact access is needed, and this must not imply verified identity.
+    @MainActor static var senderName: String? {
+        ShareAlbumNaming.senderName(deviceName: AppPreferences.shared.sharingName)
+            ?? ShareAlbumNaming.senderName(deviceName: UIDevice.current.name)
     }
 
     /// Called on entry and immediately before sharing. A revision is a complete,
@@ -826,6 +827,8 @@ actor PhotoPackageService {
         try? FileManager.default.removeItem(at: backupURL(job))
         progress(PackageUpdate(job: job, stage: "正在打包", fraction: 0, name: ""))
     }
+
+    nonisolated var hasStoredPackages: Bool { libraryStore.hasStoredPackages }
 
     nonisolated func thumbnailURL(packageID: UUID, itemID: String) -> URL? {
         guard let url = try? libraryStore.thumbnailURL(packageID: packageID, itemID: itemID),

@@ -1,6 +1,12 @@
 import SwiftUI
 import UIKit
 
+extension AlbumLibrarySection {
+    /// How many sent albums the last launch showed: only the number of
+    /// placeholder rows drawn before this launch has read the list itself.
+    static let sentCountKey = "dropack.sentAlbumCount"
+}
+
 /// The library separates owned exports from received albums while keeping the
 /// same covers and detail navigation in both native segmented tabs.
 struct ShareAlbumLibraryView: View {
@@ -11,6 +17,7 @@ struct ShareAlbumLibraryView: View {
     var onOpenSent: (UUID) -> Void
     var onOpenReceived: (UUID) -> Void
     @State private var deleting: ImportJob?
+    @AppStorage(AlbumLibrarySection.sentCountKey) private var lastSentCount = 0
     private var receivedAlbums: [ImportJob] { importer.library.filter(\.isSharedAlbum) }
 
     var body: some View {
@@ -22,13 +29,7 @@ struct ShareAlbumLibraryView: View {
             .pickerStyle(.segmented)
             .accessibilityIdentifier("albumLibrarySegments")
             if selection == .sent {
-                if package.library.isEmpty {
-                    ContentUnavailableView(L10n.tr("还没有分享相册"), systemImage: "photo.stack",
-                        description: Text(L10n.tr("发送照片或视频后，相册会保存在这里。")))
-                        .accessibilityIdentifier("sentAlbumEmptyState")
-                } else {
-                    PackageLibraryView(package: package, onOpen: onOpenSent)
-                }
+                sentAlbums
             } else if receivedAlbums.isEmpty {
                 ContentUnavailableView(L10n.tr("还没有收到的相册"), systemImage: "tray",
                     description: Text(L10n.tr("打开朋友分享的相册后，会保存在这里。")))
@@ -67,6 +68,30 @@ struct ShareAlbumLibraryView: View {
             }
             Button(L10n.tr("取消"), role: .cancel) { deleting = nil }
         } message: { Text(L10n.tr("移除本地记录和预览，原文件、系统相册及已保存的去重记录都会保留。")) }
+    }
+
+    private var sentAlbums: some View {
+        SkeletonReveal(isLoading: package.isLoadingLibrary) {
+            PackageLibrarySkeleton(count: lastSentCount)
+        } content: {
+            if !package.library.isEmpty {
+                PackageLibraryView(package: package, onOpen: onOpenSent)
+            } else if let error = package.libraryError {
+                ContentUnavailableView {
+                    Label(L10n.tr("无法读取相册"), systemImage: "exclamationmark.circle")
+                } description: {
+                    Text(L10n.tr(error))
+                } actions: {
+                    Button(L10n.tr("重试")) { Task { await package.retryLibrary() } }
+                        .disabled(package.isBusy)
+                        .accessibilityIdentifier("retrySentAlbums")
+                }
+            } else {
+                ContentUnavailableView(L10n.tr("还没有分享相册"), systemImage: "photo.stack",
+                    description: Text(L10n.tr("发送照片或视频后，相册会保存在这里。")))
+                    .accessibilityIdentifier("sentAlbumEmptyState")
+            }
+        }
     }
 }
 
@@ -368,12 +393,19 @@ enum AlbumDetailText {
         return first == last ? first : "\(first) – \(last)"
     }
 
-    static func summary(media: String, dates: [Date], senderName: String?) -> String {
-        var parts: [String] = []
-        if let date = captureDates(dates) { parts.append(date) }
-        if let sender = sender(senderName) { parts.append(L10n.tr("来自 %@", sender)) }
-        parts.append(media)
-        return parts.joined(separator: " · ")
+    /// The dates have a line of their own: they are often read last, and the
+    /// rest of the page must not move when they arrive.
+    static func summary(media: String, dates: [Date], senderName: String?, isReadingDates: Bool = false) -> String {
+        let source = [sender(senderName).map { L10n.tr("来自 %@", $0) }, media].compactMap { $0 }.joined(separator: " · ")
+        return [captureDates(dates) ?? (isReadingDates ? " " : nil), source].compactMap { $0 }.joined(separator: "\n")
+    }
+
+    /// As long as the summary a new album usually gets, to size its placeholder.
+    @MainActor static func expectedSummary(count: Int) -> String {
+        let now = Date()
+        return summary(media: L10n.tr("%@ 张照片", String(count)),
+                       dates: count > 1 ? [now.addingTimeInterval(-3 * 86_400), now] : [now],
+                       senderName: PhotoPackageService.senderName)
     }
 }
 

@@ -45,7 +45,7 @@ actor ReceivedThumbnailService {
         return CGImageDestinationFinalize(output) ? destination : nil
     }
 
-    func cachedURL(for item: ImportItem) -> URL? {
+    nonisolated func cachedURL(for item: ImportItem) -> URL? {
         let destination = path(item)
         return FileManager.default.fileExists(atPath: destination.path) ? destination : nil
     }
@@ -86,7 +86,7 @@ actor ReceivedThumbnailService {
         return nil
     }
 
-    private func path(_ item: ImportItem) -> URL {
+    private nonisolated func path(_ item: ImportItem) -> URL {
         let key = item.contentIdentity ?? item.id
         let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
         return directory.appendingPathComponent(digest + ".jpg")

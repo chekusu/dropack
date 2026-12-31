@@ -61,12 +61,22 @@ struct ContentView: View {
     @State private var sendJobID: UUID?
     @State private var sendDraftID = UUID()
     @State private var creatingPackage = false
-    @State private var selectedPhotoCount = 0
+    @State private var creatingCount = 0
+    @State private var creatingTitle: String?
+    @State private var creatingSummary = ""
+    /// The album whose page takes over from the placeholder page in place.
+    @State private var revealingAlbumID: UUID?
+    @AppStorage(AlbumLibrarySection.sentCountKey) private var lastSentCount = 0
     @State private var taskCoverImage: UIImage?
     @State private var taskCoverJobID: UUID?
     @State private var taskCoverAssetID: String?
 
     private var working: Bool { controller.isBusy || controller.isPreparing || package.isBusy || creatingPackage }
+    /// Choosing what to send or open is safe while the stored albums are still
+    /// being read; the choice itself waits for that to end.
+    private var choosingBlocked: Bool {
+        controller.isBusy || controller.isPreparing || creatingPackage || (package.isBusy && !package.isLoadingLibrary)
+    }
 
     private var navigationContent: some View {
         VStack(spacing: 0) {
@@ -87,14 +97,7 @@ struct ContentView: View {
                             case .settings:
                                 EmptyView()
                             case .preparingAlbum:
-                                VStack(alignment: .leading, spacing: 16) {
-                                    if creatingPackage {
-                                        ProgressView(L10n.tr("正在准备分享相册…"))
-                                    } else {
-                                        Label(L10n.tr(package.message ?? "未能打开所选文件，请重新选择。"), systemImage: "exclamationmark.circle")
-                                            .foregroundStyle(RelayTheme.warning)
-                                    }
-                                }.padding(.vertical, 32)
+                                preparingAlbumPage
                             case .preparingSource:
                                 if controller.isPreparing || openingSourceID != nil {
                                     ImportScanningView(controller: controller, activity: controller.activity)
@@ -127,18 +130,22 @@ struct ContentView: View {
                                     onOpenSent: openPackage, onOpenReceived: openReceivedAlbum)
                             case let .package(albumID):
                                 if let id = packageSnapshotID(for: albumID) {
-                                    PackageLibraryDetailView(package: package, packageID: id,
-                                        onShare: { shareArchive($0, packageID: id) },
-                                        onResume: { Task { await package.resume(packageID: id) } },
-                                        onDelete: { activeAlert = .deletePackage(id) },
-                                        onRename: { beginRename(id) },
-                                        onReselect: {
-                                            pendingReselectionID = package.canReselectPhotos ? id : nil
-                                            choosePhotos()
-                                        },
-                                        onDetails: { activeSheet = .sentAlbumDetails(id) },
-                                        onUpdated: showPackageDetail, onPreview: previewSentAsset,
-                                        actionsDisabled: working || preparingShare)
+                                    AlbumPageReveal(isCovered: revealingAlbumID == albumID,
+                                                    skeleton: AlbumDetailSkeleton(count: creatingCount, title: creatingTitle, summary: creatingSummary),
+                                                    onReveal: { revealingAlbumID = nil }) {
+                                        PackageLibraryDetailView(package: package, packageID: id,
+                                            onShare: { shareArchive($0, packageID: id) },
+                                            onResume: { Task { await package.resume(packageID: id) } },
+                                            onDelete: { activeAlert = .deletePackage(id) },
+                                            onRename: { beginRename(id) },
+                                            onReselect: {
+                                                pendingReselectionID = package.canReselectPhotos ? id : nil
+                                                choosePhotos()
+                                            },
+                                            onDetails: { activeSheet = .sentAlbumDetails(id) },
+                                            onUpdated: showPackageDetail, onPreview: previewSentAsset,
+                                            actionsDisabled: working || preparingShare)
+                                    }
                                 } else { unavailableAlbum }
                             }
                         }
@@ -269,14 +276,16 @@ struct ContentView: View {
                 ?? (package.job?.id == packageID ? package.job : nil),
               let exactAsset = job.assets.first(where: { $0.id == asset.id }) else { return }
         activeSheet = .mediaPreview(AlbumMediaPreviewRequest(title: exactAsset.title ?? job.displayTitle,
-            source: .sent(job, exactAsset)))
+            source: .sent(job, exactAsset),
+            aspectRatio: MediaThumbnailLoader.aspectRatio(of: package.thumbnailURL(packageID: packageID, itemID: exactAsset.id))))
     }
 
     private func previewReceivedAsset(_ item: ImportItem) {
         guard activeSheet == nil, let job = controller.job,
               let exactItem = job.items.first(where: { $0.id == item.id }) else { return }
         activeSheet = .mediaPreview(AlbumMediaPreviewRequest(title: (exactItem.relativePath as NSString).lastPathComponent,
-            source: .received(job, exactItem)))
+            source: .received(job, exactItem),
+            aspectRatio: MediaThumbnailLoader.aspectRatio(of: controller.cachedThumbnailURL(for: exactItem))))
     }
 
     @ViewBuilder
@@ -290,6 +299,32 @@ struct ContentView: View {
                         if await controller.finishOneTimeImport() { path = []; uiMessage = nil }
                     }
                 })
+        }
+    }
+
+    @ViewBuilder private var preparingAlbumPage: some View {
+        if creatingPackage || package.isBusy {
+            AlbumDetailSkeleton(count: creatingCount, title: creatingTitle, summary: creatingSummary)
+                .toolbar {
+                    // The album's own buttons, so the bar does not change when it opens.
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button {} label: { Image(systemName: "plus") }
+                            .disabled(true).accessibilityLabel(L10n.tr("添加到相册"))
+                        Button {} label: { Image(systemName: "ellipsis.circle") }
+                            .disabled(true).accessibilityLabel(L10n.tr("相册选项"))
+                        Button {} label: { Image(systemName: "square.and.arrow.up") }
+                            .disabled(true).accessibilityLabel(L10n.tr("分享相册"))
+                    }
+                }
+        } else {
+            VStack(alignment: .leading, spacing: 16) {
+                Label(L10n.tr(package.message ?? "未能打开所选文件，请重新选择。"), systemImage: "exclamationmark.circle")
+                    .foregroundStyle(RelayTheme.warning)
+                Button(L10n.tr("选择照片或文件")) { beginNewSend() }
+                    .buttonStyle(.bordered)
+                    .disabled(working || requestingPhotos)
+                    .accessibilityIdentifier("retryCreateAlbum")
+            }.padding(.vertical, 32)
         }
     }
 
@@ -360,7 +395,7 @@ struct ContentView: View {
     }
 
     private var hasRestoredWork: Bool {
-        controller.hasSavedImports || controller.requiresReset ||
+        controller.hasSavedImports || controller.requiresReset || package.isLoadingLibrary ||
         package.job != nil || !package.library.isEmpty || package.requiresReset
     }
 
@@ -382,9 +417,6 @@ struct ContentView: View {
                 enteredApp = true
                 if hasRestoredWork && !didCompleteOnboarding { didCompleteOnboarding = true }
             }
-        } else if package.isBusy {
-            // The sent library is restored asynchronously at launch.
-            RelayTheme.background.ignoresSafeArea().overlay { ProgressView() }
         } else {
             DropackOnboardingView {
                 didCompleteOnboarding = true
@@ -404,10 +436,12 @@ struct ContentView: View {
         .onChange(of: package.isBusy) { _, busy in
             if !busy {
                 refreshAvailableSpace(); resumePendingOpen()
+                if pendingPhotos != nil || !pendingSendFiles.isEmpty { consumeDismissedSelection() }
                 openIncomingWhenReady(); openActivityWhenReady(); openAlbumLinkWhenReady()
             }
         }
         .onChange(of: controller.job?.savedCount) { _, _ in refreshAvailableSpace() }
+        .onChange(of: package.library.count) { _, count in lastSentCount = count }
         .onChange(of: controller.finishedImport?.id) { _, _ in requestReviewAfterImport() }
         .onChange(of: activeAlert == nil) { _, dismissed in
             if dismissed {
@@ -520,31 +554,12 @@ struct ContentView: View {
                 VStack(spacing: 12) {
                     actionRow(L10n.tr("发送"), subtitle: L10n.tr("选择照片或文件"), symbol: "arrow.up.right", primary: true) {
                         beginNewSend()
-                    }.disabled(working || requestingPhotos).accessibilityIdentifier("sendPhotosButton")
+                    }.disabled(choosingBlocked || requestingPhotos).accessibilityIdentifier("sendPhotosButton")
                     actionRow(L10n.tr("收取"), subtitle: L10n.tr("打开分享相册或文件"), symbol: "arrow.down.left", primary: false) {
                         chooseFiles(.mediaFile)
-                    }.disabled(working || requestingPhotos).accessibilityIdentifier("importPackageButton")
+                    }.disabled(choosingBlocked || requestingPhotos).accessibilityIdentifier("importPackageButton")
                 }
-                Button { navigate(.packages) } label: {
-                    HStack(spacing: 14) {
-                        if let entry = package.library.first {
-                            PackageCoverView(package: package, entry: entry).frame(width: 56, height: 56)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                        } else if let job = controller.library.first {
-                            ReceivedAlbumCover(controller: controller, job: job).frame(width: 56, height: 56)
-                        } else {
-                            Image(systemName: "square.grid.2x2").font(.title2)
-                                .frame(width: 56, height: 56).background(RelayTheme.paleAccent, in: RoundedRectangle(cornerRadius: 10))
-                        }
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(L10n.tr("分享相册")).font(.headline).foregroundStyle(RelayTheme.ink)
-                            Text(package.library.count + controller.library.count == 0 ? L10n.tr("发送与收到的相册") : L10n.tr("%@ 个相册", String(describing: package.library.count + controller.library.count)))
-                                .font(.footnote).foregroundStyle(RelayTheme.secondary)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.forward").font(.caption).foregroundStyle(RelayTheme.secondary)
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("packageLibraryButton")
+                libraryRow
                 if !hasUnfinishedImport, let job = controller.job {
                     taskRow(L10n.tr("上次已存好"), detail: mediaSummary(job), busy: false) { showImportDetail() }
                 }
@@ -553,6 +568,43 @@ struct ContentView: View {
                     .padding(.top, 4)
             }.padding(.top, 20)
         }
+    }
+
+    /// The heading and navigation work at once; only the cover and count wait
+    /// for the sent albums stored by an earlier launch.
+    private var libraryRow: some View {
+        Button { navigate(.packages) } label: {
+            HStack(spacing: 14) {
+                SkeletonReveal(isLoading: package.isLoadingLibrary) {
+                    SkeletonBlock(cornerRadius: 10)
+                } content: {
+                    if let entry = package.library.first {
+                        PackageCoverView(package: package, entry: entry)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                    } else if let job = controller.library.first {
+                        ReceivedAlbumCover(controller: controller, job: job)
+                    } else {
+                        Image(systemName: "square.grid.2x2").font(.title2)
+                            .frame(width: 56, height: 56).background(RelayTheme.paleAccent, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                }.frame(width: 56, height: 56)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(L10n.tr("分享相册")).font(.headline).foregroundStyle(RelayTheme.ink).skeletonKnown()
+                    SkeletonReveal(isLoading: package.isLoadingLibrary) {
+                        SkeletonLine(fraction: 0.4)
+                    } content: {
+                        Text(package.library.count + controller.library.count == 0 ? L10n.tr("发送与收到的相册") : L10n.tr("%@ 个相册", String(describing: package.library.count + controller.library.count)))
+                            .foregroundStyle(RelayTheme.secondary)
+                    }.font(.footnote)
+                }.layoutPriority(1)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.forward").font(.caption).foregroundStyle(RelayTheme.secondary).skeletonKnown()
+            }
+            .skeletonRegion(isActive: package.isLoadingLibrary)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityValue(package.isLoadingLibrary ? L10n.tr("正在加载") : "")
+            .accessibilityIdentifier("packageLibraryButton")
     }
 
     private var hasUnfinishedImport: Bool {
@@ -697,7 +749,7 @@ struct ContentView: View {
     }
 
     private func beginNewSend() {
-        guard !working, !requestingPhotos else { return }
+        guard !choosingBlocked, !requestingPhotos else { return }
         pendingReselectionID = nil
         sendDraftID = UUID()
         sendJobID = nil
@@ -723,7 +775,13 @@ struct ContentView: View {
     private func showPackageDetail(_ snapshotID: UUID) {
         guard let job = package.library.first(where: { $0.id == snapshotID })?.job
             ?? (package.job?.id == snapshotID ? package.job : nil) else { return }
-        navigate(.package(job.stableAlbumID))
+        guard path.last?.workflow == .preparingAlbum else { return navigate(.package(job.stableAlbumID)) }
+        // Placeholders already fill this page. Swap it in place, not with a push;
+        // the album then fades in over them.
+        revealingAlbumID = job.stableAlbumID
+        var swap = Transaction()
+        swap.disablesAnimations = true
+        withTransaction(swap) { navigate(.package(job.stableAlbumID)) }
     }
 
     private func showImportDetail() {
@@ -797,7 +855,7 @@ struct ContentView: View {
     }
 
     private func chooseFiles(_ kind: SourceKind) {
-        guard !working, !requestingPhotos else { return }
+        guard !choosingBlocked, !requestingPhotos else { return }
         activeSheet = .source(kind, relink: false)
     }
 
@@ -859,13 +917,13 @@ struct ContentView: View {
     }
 
     private func choosePhotos() {
-        guard !working, !requestingPhotos else { return }
+        guard !choosingBlocked, !requestingPhotos else { return }
         uiMessage = nil
         requestingPhotos = true
         Task {
             let allowed = await package.requestPhotoAccess()
             requestingPhotos = false
-            guard allowed, !working, scenePhase != .background else { return }
+            guard allowed, !choosingBlocked, scenePhase != .background else { return }
             activeSheet = .photos
         }
     }
@@ -881,7 +939,7 @@ struct ContentView: View {
         if let choice = pendingSendSource {
             pendingSendSource = nil
             if choice == .photos { choosePhotos() }
-            else if !working { activeSheet = .sendFiles }
+            else if !choosingBlocked { activeSheet = .sendFiles }
             return
         }
         resumePendingOpen()
@@ -934,7 +992,10 @@ struct ContentView: View {
     private func startPackage() {
         guard let selection = pendingPhotos, !working else { return }
         pendingPhotos = nil
-        selectedPhotoCount = selection.count
+        let refilled = pendingReselectionID.flatMap { id in package.library.first { $0.id == id } }
+        creatingCount = refilled?.totalCount ?? selection.count
+        creatingTitle = refilled?.displayTitle
+        creatingSummary = refilled.map { AlbumDetailText.summary($0) } ?? AlbumDetailText.expectedSummary(count: selection.count)
         sendJobID = nil
         creatingPackage = true
         navigate(.preparingAlbum, renew: true)
@@ -962,6 +1023,9 @@ struct ContentView: View {
         guard !pendingSendFiles.isEmpty, !working else { return }
         let sources = pendingSendFiles
         pendingSendFiles = []
+        creatingCount = sources.count
+        creatingTitle = nil
+        creatingSummary = AlbumDetailText.expectedSummary(count: sources.count)
         creatingPackage = true
         navigate(.preparingAlbum, renew: true)
         uiMessage = nil
@@ -1202,6 +1266,30 @@ private enum DropackSheet: Identifiable {
         case .packageDetails: return "package-details"
         case let .issues(kind): return "issues-\(kind.rawValue)"
         }
+    }
+}
+
+/// An album page that starts under its placeholders when it replaces them, and
+/// uncovers in its first frame. Opened any other way it is never covered.
+private struct AlbumPageReveal<Content: View>: View {
+    @State private var isCovered: Bool
+    private let skeleton: AlbumDetailSkeleton
+    private let onReveal: () -> Void
+    private let content: () -> Content
+
+    init(isCovered: Bool, skeleton: AlbumDetailSkeleton, onReveal: @escaping () -> Void,
+         @ViewBuilder content: @escaping () -> Content) {
+        _isCovered = State(initialValue: isCovered)
+        self.skeleton = skeleton; self.onReveal = onReveal; self.content = content
+    }
+
+    var body: some View {
+        SkeletonReveal(isLoading: isCovered) { skeleton } content: { content() }
+            .onAppear {
+                guard isCovered else { return }
+                isCovered = false
+                onReveal()
+            }
     }
 }
 

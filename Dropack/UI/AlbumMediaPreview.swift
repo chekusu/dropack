@@ -12,7 +12,9 @@ struct AlbumMediaPreview: View {
 
     var body: some View {
         NavigationStack {
-            Group {
+            SkeletonReveal(isLoading: model.lease == nil && model.error == nil) {
+                if request.isVideo { preparingVideo } else { preparingPhoto }
+            } content: {
                 if let lease = model.lease {
                     NativeAlbumMediaPreview(lease: lease, title: request.title)
                         .ignoresSafeArea(edges: .bottom)
@@ -26,20 +28,6 @@ struct AlbumMediaPreview: View {
                         Button(L10n.tr("重试")) { attempt = UUID() }
                             .accessibilityIdentifier("retryMediaPreview")
                     }
-                } else {
-                    VStack(spacing: 16) {
-                        if let progress = model.progress {
-                            ProgressView(value: progress)
-                                .frame(maxWidth: 240)
-                                .accessibilityValue(progress.formatted(.percent.precision(.fractionLength(0))))
-                        } else { ProgressView() }
-                        Text(L10n.tr("正在准备原件…"))
-                            .font(.subheadline).foregroundStyle(.secondary)
-                        Button(L10n.tr("取消")) { dismiss() }
-                    }
-                    .padding(24)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityIdentifier("preparingMediaPreview")
                 }
             }
             .navigationTitle(request.title)
@@ -55,6 +43,48 @@ struct AlbumMediaPreview: View {
         .task(id: attempt) { await model.load(request, package: package) }
         .onDisappear { model.release() }
     }
+
+    /// The photo's own shape, where the viewer will draw it.
+    private var preparingPhoto: some View {
+        SkeletonBlock(cornerRadius: 0)
+            .aspectRatio(request.aspectRatio ?? 3 / 4, contentMode: .fit)
+            .skeletonRegion()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea(edges: .bottom) // As the viewer does, so both center the photo alike.
+            .skeletonAnnouncement()
+            .accessibilityValue(model.progress.map(percent) ?? "")
+            .accessibilityIdentifier("preparingMediaPreview")
+            .overlay(alignment: .bottom) {
+                VStack(spacing: 16) {
+                    if let progress = model.progress {
+                        // The region above already reads this out as its value.
+                        Group {
+                            ProgressView(value: progress).frame(maxWidth: 240)
+                            Text(L10n.tr("正在准备原件…")).font(.subheadline).foregroundStyle(.secondary)
+                        }.accessibilityHidden(true)
+                    }
+                    Button(L10n.tr("取消")) { dismiss() }
+                }
+                .padding(24)
+            }
+    }
+
+    /// Video keeps its progress indicator: its player has a buffering state of its own.
+    private var preparingVideo: some View {
+        VStack(spacing: 16) {
+            if let progress = model.progress {
+                ProgressView(value: progress).frame(maxWidth: 240).accessibilityValue(percent(progress))
+            } else { ProgressView() }
+            Text(L10n.tr("正在准备原件…"))
+                .font(.subheadline).foregroundStyle(.secondary)
+            Button(L10n.tr("取消")) { dismiss() }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("preparingMediaPreview")
+    }
+
+    private func percent(_ progress: Double) -> String { progress.formatted(.percent.precision(.fractionLength(0))) }
 }
 
 @MainActor
@@ -68,6 +98,9 @@ private final class AlbumMediaPreviewModel: ObservableObject {
     func load(_ request: AlbumMediaPreviewRequest, package: PackageController) async {
         let token = UUID()
         generation = token; lease = nil; progress = nil; error = nil
+#if DEBUG
+        await LoadingHold.wait()
+#endif
         let report: @Sendable (Double) -> Void = { [weak self] value in
             Task { @MainActor in
                 guard let self, self.generation == token else { return }
