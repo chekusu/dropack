@@ -91,18 +91,7 @@ struct ContentView: View {
                             case .settings:
                                 EmptyView()
                             case .preparingAlbum:
-                                if creatingPackage || package.isBusy {
-                                    AlbumDetailSkeleton(count: creatingCount, title: creatingTitle)
-                                } else {
-                                    VStack(alignment: .leading, spacing: 16) {
-                                        Label(L10n.tr(package.message ?? "未能打开所选文件，请重新选择。"), systemImage: "exclamationmark.circle")
-                                            .foregroundStyle(RelayTheme.warning)
-                                        Button(L10n.tr("选择照片或文件")) { beginNewSend() }
-                                            .buttonStyle(.bordered)
-                                            .disabled(working || requestingPhotos)
-                                            .accessibilityIdentifier("retryCreateAlbum")
-                                    }.padding(.vertical, 32)
-                                }
+                                preparingAlbumPage
                             case .preparingSource:
                                 if controller.isPreparing || openingSourceID != nil {
                                     ImportScanningView(controller: controller, activity: controller.activity)
@@ -304,6 +293,21 @@ struct ContentView: View {
                         if await controller.finishOneTimeImport() { path = []; uiMessage = nil }
                     }
                 })
+        }
+    }
+
+    @ViewBuilder private var preparingAlbumPage: some View {
+        if creatingPackage || package.isBusy {
+            AlbumDetailSkeleton(count: creatingCount, title: creatingTitle)
+        } else {
+            VStack(alignment: .leading, spacing: 16) {
+                Label(L10n.tr(package.message ?? "未能打开所选文件，请重新选择。"), systemImage: "exclamationmark.circle")
+                    .foregroundStyle(RelayTheme.warning)
+                Button(L10n.tr("选择照片或文件")) { beginNewSend() }
+                    .buttonStyle(.bordered)
+                    .disabled(working || requestingPhotos)
+                    .accessibilityIdentifier("retryCreateAlbum")
+            }.padding(.vertical, 32)
         }
     }
 
@@ -537,38 +541,7 @@ struct ContentView: View {
                         chooseFiles(.mediaFile)
                     }.disabled(working || requestingPhotos).accessibilityIdentifier("importPackageButton")
                 }
-                Button { navigate(.packages) } label: {
-                    HStack(spacing: 14) {
-                        SkeletonReveal(isLoading: package.isLoadingLibrary) {
-                            SkeletonBlock(cornerRadius: 10)
-                        } content: {
-                            if let entry = package.library.first {
-                                PackageCoverView(package: package, entry: entry)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                            } else if let job = controller.library.first {
-                                ReceivedAlbumCover(controller: controller, job: job)
-                            } else {
-                                Image(systemName: "square.grid.2x2").font(.title2)
-                                    .frame(width: 56, height: 56).background(RelayTheme.paleAccent, in: RoundedRectangle(cornerRadius: 10))
-                            }
-                        }.frame(width: 56, height: 56)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(L10n.tr("分享相册")).font(.headline).foregroundStyle(RelayTheme.ink).skeletonKnown()
-                            SkeletonReveal(isLoading: package.isLoadingLibrary) {
-                                SkeletonLine(fraction: 0.4)
-                            } content: {
-                                Text(package.library.count + controller.library.count == 0 ? L10n.tr("发送与收到的相册") : L10n.tr("%@ 个相册", String(describing: package.library.count + controller.library.count)))
-                                    .foregroundStyle(RelayTheme.secondary)
-                            }.font(.footnote)
-                        }.layoutPriority(1)
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.forward").font(.caption).foregroundStyle(RelayTheme.secondary).skeletonKnown()
-                    }
-                    .skeletonRegion(isActive: package.isLoadingLibrary)
-                    .contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                    .accessibilityValue(package.isLoadingLibrary ? L10n.tr("正在加载") : "")
-                    .accessibilityIdentifier("packageLibraryButton")
+                libraryRow
                 if !hasUnfinishedImport, let job = controller.job {
                     taskRow(L10n.tr("上次已存好"), detail: mediaSummary(job), busy: false) { showImportDetail() }
                 }
@@ -577,6 +550,43 @@ struct ContentView: View {
                     .padding(.top, 4)
             }.padding(.top, 20)
         }
+    }
+
+    /// The heading and navigation work at once; only the cover and count wait
+    /// for the sent albums stored by an earlier launch.
+    private var libraryRow: some View {
+        Button { navigate(.packages) } label: {
+            HStack(spacing: 14) {
+                SkeletonReveal(isLoading: package.isLoadingLibrary) {
+                    SkeletonBlock(cornerRadius: 10)
+                } content: {
+                    if let entry = package.library.first {
+                        PackageCoverView(package: package, entry: entry)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                    } else if let job = controller.library.first {
+                        ReceivedAlbumCover(controller: controller, job: job)
+                    } else {
+                        Image(systemName: "square.grid.2x2").font(.title2)
+                            .frame(width: 56, height: 56).background(RelayTheme.paleAccent, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                }.frame(width: 56, height: 56)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(L10n.tr("分享相册")).font(.headline).foregroundStyle(RelayTheme.ink).skeletonKnown()
+                    SkeletonReveal(isLoading: package.isLoadingLibrary) {
+                        SkeletonLine(fraction: 0.4)
+                    } content: {
+                        Text(package.library.count + controller.library.count == 0 ? L10n.tr("发送与收到的相册") : L10n.tr("%@ 个相册", String(describing: package.library.count + controller.library.count)))
+                            .foregroundStyle(RelayTheme.secondary)
+                    }.font(.footnote)
+                }.layoutPriority(1)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.forward").font(.caption).foregroundStyle(RelayTheme.secondary).skeletonKnown()
+            }
+            .skeletonRegion(isActive: package.isLoadingLibrary)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityValue(package.isLoadingLibrary ? L10n.tr("正在加载") : "")
+            .accessibilityIdentifier("packageLibraryButton")
     }
 
     private var hasUnfinishedImport: Bool {

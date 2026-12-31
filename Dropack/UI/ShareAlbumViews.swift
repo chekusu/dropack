@@ -29,28 +29,7 @@ struct ShareAlbumLibraryView: View {
             .pickerStyle(.segmented)
             .accessibilityIdentifier("albumLibrarySegments")
             if selection == .sent {
-                SkeletonReveal(isLoading: package.isLoadingLibrary) {
-                    PackageLibrarySkeleton(count: lastSentCount)
-                } content: {
-                    if !package.library.isEmpty {
-                        PackageLibraryView(package: package, onOpen: onOpenSent)
-                    } else if let error = package.libraryError {
-                        ContentUnavailableView {
-                            Label(L10n.tr("无法读取相册"), systemImage: "exclamationmark.circle")
-                        } description: {
-                            Text(L10n.tr(error))
-                        } actions: {
-                            Button(L10n.tr("重试")) { Task { await package.retryLibrary() } }
-                                .disabled(package.isBusy)
-                                .accessibilityIdentifier("retrySentAlbums")
-                        }
-                        .accessibilityIdentifier("sentAlbumErrorState")
-                    } else {
-                        ContentUnavailableView(L10n.tr("还没有分享相册"), systemImage: "photo.stack",
-                            description: Text(L10n.tr("发送照片或视频后，相册会保存在这里。")))
-                            .accessibilityIdentifier("sentAlbumEmptyState")
-                    }
-                }
+                sentAlbums
             } else if receivedAlbums.isEmpty {
                 ContentUnavailableView(L10n.tr("还没有收到的相册"), systemImage: "tray",
                     description: Text(L10n.tr("打开朋友分享的相册后，会保存在这里。")))
@@ -89,6 +68,30 @@ struct ShareAlbumLibraryView: View {
             }
             Button(L10n.tr("取消"), role: .cancel) { deleting = nil }
         } message: { Text(L10n.tr("移除本地记录和预览，原文件、系统相册及已保存的去重记录都会保留。")) }
+    }
+
+    private var sentAlbums: some View {
+        SkeletonReveal(isLoading: package.isLoadingLibrary) {
+            PackageLibrarySkeleton(count: lastSentCount)
+        } content: {
+            if !package.library.isEmpty {
+                PackageLibraryView(package: package, onOpen: onOpenSent)
+            } else if let error = package.libraryError {
+                ContentUnavailableView {
+                    Label(L10n.tr("无法读取相册"), systemImage: "exclamationmark.circle")
+                } description: {
+                    Text(L10n.tr(error))
+                } actions: {
+                    Button(L10n.tr("重试")) { Task { await package.retryLibrary() } }
+                        .disabled(package.isBusy)
+                        .accessibilityIdentifier("retrySentAlbums")
+                }
+            } else {
+                ContentUnavailableView(L10n.tr("还没有分享相册"), systemImage: "photo.stack",
+                    description: Text(L10n.tr("发送照片或视频后，相册会保存在这里。")))
+                    .accessibilityIdentifier("sentAlbumEmptyState")
+            }
+        }
     }
 }
 
