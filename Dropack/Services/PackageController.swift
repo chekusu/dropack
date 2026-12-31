@@ -7,6 +7,13 @@ import UIKit
 final class PackageController: ObservableObject {
     @Published private(set) var job: PackageJob?
     @Published private(set) var library: [PackageLibraryEntry] = []
+    /// Set once the first read of this launch ends, with or without an error.
+    @Published private(set) var isLibraryLoaded = false
+    @Published private(set) var libraryError: String?
+    /// Whether this launch started with packages on disk.
+    let hasStoredPackages: Bool
+    /// An empty `library` means "no albums" only when this is false.
+    var isLoadingLibrary: Bool { !isLibraryLoaded && (hasStoredPackages || libraryError != nil) }
     @Published private(set) var isBusy = false
     @Published private(set) var isPauseRequested = false
     @Published private(set) var usesSystemBackgroundProgress = false
@@ -34,6 +41,7 @@ final class PackageController: ObservableObject {
     init(service: PhotoPackageService = PhotoPackageService(),
          backgroundExecution: PackageBackgroundManaging? = nil) {
         self.service = service
+        hasStoredPackages = service.hasStoredPackages
         self.backgroundExecution = backgroundExecution ?? PackageBackgroundExecution.shared
         activitySubscription = activity.$snapshot.sink { [weak self] snapshot in
             guard let self, self.progressToken != nil, !self.isPauseRequested else { return }
@@ -44,6 +52,9 @@ final class PackageController: ObservableObject {
         worker = Task { [weak self] in
             guard let self else { return }
             defer { self.finishOperation() }
+#if DEBUG
+            await LoadingHold.wait()
+#endif
             do {
                 let result = try await service.restore()
                 job = result.job; archiveURL = result.archiveURL
@@ -128,8 +139,22 @@ final class PackageController: ObservableObject {
     }
 
     func refreshLibrary() async {
-        do { library = try await service.library() }
-        catch { if message == nil { message = "无法读取照片包列表：\(error.localizedDescription)" } }
+        do {
+            library = try await service.library()
+            if let libraryError, message == libraryError { message = nil }
+            libraryError = nil
+        } catch {
+            let failure = "无法读取照片包列表：\(error.localizedDescription)"
+            libraryError = failure
+            if message == nil { message = failure }
+        }
+        isLibraryLoaded = true
+    }
+
+    /// Reads the album list again after a failure, showing it as loading meanwhile.
+    func retryLibrary() async {
+        isLibraryLoaded = false
+        await refreshLibrary()
     }
 
     /// Loading a historical package never starts export or changes another package.
@@ -283,6 +308,9 @@ final class PackageController: ObservableObject {
             defer { self.finishOperation() }
             do {
                 try Task.checkCancellation()
+#if DEBUG
+                await LoadingHold.wait()
+#endif
                 var created = try await makeJob()
                 if packageAfterPreparation {
                     created = try await service.requestPackaging(packageID: created.id)

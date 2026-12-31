@@ -10,6 +10,20 @@ final class PackageLibraryTests: XCTestCase {
     }
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: root) }
 
+    func testStoredPackagesAreKnownBeforeAnyJournalIsRead() throws {
+        XCTAssertFalse(PackageLibraryStore(root: root.appendingPathComponent("missing")).hasStoredPackages)
+        let store = PackageLibraryStore(root: root)
+        try store.prepare(); try store.select(nil)
+        XCTAssertFalse(store.hasStoredPackages, "The active pointer alone is not an album.")
+        let job = PackageJob(assetIdentifiers: ["a"])
+        try store.save(job)
+        XCTAssertTrue(store.hasStoredPackages)
+        try store.delete(id: job.id)
+        XCTAssertFalse(store.hasStoredPackages)
+        try PackageRecovery.save(job, to: root.appendingPathComponent("package.json"))
+        XCTAssertTrue(store.hasStoredPackages, "A journal from before the library counts too.")
+    }
+
     func testNewSelectionAndDeletionNeverReplaceAnotherPackagesJournalOrFiles() throws {
         let store = PackageLibraryStore(root: root)
         try store.prepare()

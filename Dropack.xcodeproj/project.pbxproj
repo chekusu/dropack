@@ -74,6 +74,10 @@
 				);
 			};
 		};
+		28F096577D6F994EC6901E97 = {
+			isa = PBXBuildFile;
+			fileRef = 07CA5E0434B088EE67630324;
+		};
 		2A853FBE773E5698908E4329 = {
 			isa = PBXBuildFile;
 			fileRef = 0253168FA74BC7E78333DB38;
@@ -358,6 +362,10 @@
 			isa = PBXBuildFile;
 			fileRef = F34C04255290B00EAC28D98E;
 		};
+		DB6E09AA7CDD95A1C0446657 = {
+			isa = PBXBuildFile;
+			fileRef = 70523010175D6B0F55DF1ABB;
+		};
 		DCC288D718AD2ECB342766AC = {
 			isa = PBXBuildFile;
 			fileRef = 8BB79B1208AD286EF5BCCEA1;
@@ -462,6 +470,12 @@
 			lastKnownFileType = "text.plist.xml";
 			path = "DropackLiveActivity/Info.plist";
 			sourceTree = "SOURCE_ROOT";
+		};
+		07CA5E0434B088EE67630324 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "Skeleton.swift";
+			sourceTree = "<group>";
 		};
 		08CB3E22E76D9805797C7123 = {
 			isa = PBXFileReference;
@@ -780,6 +794,12 @@
 			lastKnownFileType = "sourcecode.swift";
 			path = "SystemAlbumService.swift";
 			sourceTree = "<group>";
+		};
+		70523010175D6B0F55DF1ABB = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "Tests/AppIntegrationTests/SkeletonLoadingTests.swift";
+			sourceTree = "SOURCE_ROOT";
 		};
 		70C9DF45CEBDCCEFD9A2FD4C = {
 			isa = PBXFileReference;
@@ -1232,6 +1252,7 @@
 				D746E125D6C66ADC493B9ACF,
 				101B60A48E3658126542DBB3,
 				8BB79B1208AD286EF5BCCEA1,
+				07CA5E0434B088EE67630324,
 				167E6A64607A756162C0DDA6,
 			);
 			path = "UI";
@@ -1323,6 +1344,7 @@
 				F3C6BB7A48B61D0854B475F2,
 				CB8DF397EF73C7A4F9253BFB,
 				54C6628FCAE81C02505FACBD,
+				70523010175D6B0F55DF1ABB,
 			);
 			sourceTree = "<group>";
 		};
@@ -1557,6 +1579,7 @@
 				EA184A137591EE9A03F24344,
 				B6E3776980C6A88815B12AD3,
 				DCC288D718AD2ECB342766AC,
+				28F096577D6F994EC6901E97,
 				36A9877DA49EDB46B7AA3833,
 				69281F36BC13321023F11342,
 			);
@@ -1603,6 +1626,7 @@
 				1D9214C1DC9D62E6FE07F0D3,
 				121B49188459B077924789AA,
 				53BFEB8151127FC76DC17A83,
+				DB6E09AA7CDD95A1C0446657,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

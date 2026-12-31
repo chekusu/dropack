@@ -827,6 +827,8 @@ actor PhotoPackageService {
         progress(PackageUpdate(job: job, stage: "正在打包", fraction: 0, name: ""))
     }
 
+    nonisolated var hasStoredPackages: Bool { libraryStore.hasStoredPackages }
+
     nonisolated func thumbnailURL(packageID: UUID, itemID: String) -> URL? {
         guard let url = try? libraryStore.thumbnailURL(packageID: packageID, itemID: itemID),
               ((try? PackageRecovery.fileSize(url)) ?? 0) > 0 else { return nil }

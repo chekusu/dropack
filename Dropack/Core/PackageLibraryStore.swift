@@ -10,6 +10,12 @@ public struct PackageLibraryStore: Sendable {
     private var selectionURL: URL { root.appendingPathComponent("active-package.json") }
     private var legacyURL: URL { root.appendingPathComponent("package.json") }
 
+    /// A directory listing only, cheap enough to ask before any journal is read.
+    public var hasStoredPackages: Bool {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        return names.contains { $0 == legacyURL.lastPathComponent || UUID(uuidString: $0) != nil }
+    }
+
     public func prepare() throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         // Old versions already placed payloads inside their UUID directory. Write

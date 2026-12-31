@@ -1,6 +1,12 @@
 import SwiftUI
 import UIKit
 
+extension AlbumLibrarySection {
+    /// How many sent albums the last launch showed: only the number of
+    /// placeholder rows drawn before this launch has read the list itself.
+    static let sentCountKey = "dropack.sentAlbumCount"
+}
+
 /// The library separates owned exports from received albums while keeping the
 /// same covers and detail navigation in both native segmented tabs.
 struct ShareAlbumLibraryView: View {
@@ -11,6 +17,7 @@ struct ShareAlbumLibraryView: View {
     var onOpenSent: (UUID) -> Void
     var onOpenReceived: (UUID) -> Void
     @State private var deleting: ImportJob?
+    @AppStorage(AlbumLibrarySection.sentCountKey) private var lastSentCount = 0
     private var receivedAlbums: [ImportJob] { importer.library.filter(\.isSharedAlbum) }
 
     var body: some View {
@@ -22,12 +29,27 @@ struct ShareAlbumLibraryView: View {
             .pickerStyle(.segmented)
             .accessibilityIdentifier("albumLibrarySegments")
             if selection == .sent {
-                if package.library.isEmpty {
-                    ContentUnavailableView(L10n.tr("还没有分享相册"), systemImage: "photo.stack",
-                        description: Text(L10n.tr("发送照片或视频后，相册会保存在这里。")))
-                        .accessibilityIdentifier("sentAlbumEmptyState")
-                } else {
-                    PackageLibraryView(package: package, onOpen: onOpenSent)
+                SkeletonReveal(isLoading: package.isLoadingLibrary) {
+                    PackageLibrarySkeleton(count: lastSentCount)
+                } content: {
+                    if !package.library.isEmpty {
+                        PackageLibraryView(package: package, onOpen: onOpenSent)
+                    } else if let error = package.libraryError {
+                        ContentUnavailableView {
+                            Label(L10n.tr("无法读取相册"), systemImage: "exclamationmark.circle")
+                        } description: {
+                            Text(L10n.tr(error))
+                        } actions: {
+                            Button(L10n.tr("重试")) { Task { await package.retryLibrary() } }
+                                .disabled(package.isBusy)
+                                .accessibilityIdentifier("retrySentAlbums")
+                        }
+                        .accessibilityIdentifier("sentAlbumErrorState")
+                    } else {
+                        ContentUnavailableView(L10n.tr("还没有分享相册"), systemImage: "photo.stack",
+                            description: Text(L10n.tr("发送照片或视频后，相册会保存在这里。")))
+                            .accessibilityIdentifier("sentAlbumEmptyState")
+                    }
                 }
             } else if receivedAlbums.isEmpty {
                 ContentUnavailableView(L10n.tr("还没有收到的相册"), systemImage: "tray",

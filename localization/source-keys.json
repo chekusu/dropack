@@ -687,6 +687,9 @@
   "无法读取照片包列表：%@": [
     "Dropack/Services/PackageController.swift"
   ],
+  "无法读取相册": [
+    "Dropack/UI/ShareAlbumViews.swift"
+  ],
   "无法读取这个 ZIP。它可能不完整、已损坏，或使用了不支持的压缩方式。%@": [
     "Dropack/Services/MediaSourceService.swift"
   ],
@@ -824,11 +827,12 @@
     "DropackLiveActivity/DropackLiveActivity.swift",
     "DropackLiveActivity/DropackLiveActivity.swift"
   ],
-  "正在准备分享相册…": [
-    "Dropack/UI/ContentView.swift"
-  ],
   "正在准备照片包…": [
     "Dropack/UI/PackageTaskBanner.swift"
+  ],
+  "正在加载": [
+    "Dropack/UI/Skeleton.swift",
+    "Dropack/UI/ContentView.swift"
   ],
   "正在同步": [
     "Dropack/UI/ShareAlbumViews.swift"

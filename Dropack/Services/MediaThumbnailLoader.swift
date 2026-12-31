@@ -23,6 +23,16 @@ protocol MediaThumbnailGenerating: Sendable {
 actor MediaThumbnailLoader: MediaThumbnailGenerating {
     static let maximumPixelSize = 360
 
+    /// Width over height of a stored tile, read from its header. Tiles are saved
+    /// upright and uncropped, so this is also the original's shape on screen.
+    static func aspectRatio(of url: URL?) -> CGFloat? {
+        guard let url, let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? CGFloat, width > 0,
+              let height = properties[kCGImagePropertyPixelHeight] as? CGFloat, height > 0 else { return nil }
+        return width / height
+    }
+
     func thumbnail(fileURL: URL, kind: MediaKind) async -> CGImage? {
         guard !Task.isCancelled else { return nil }
         let result: CGImage?

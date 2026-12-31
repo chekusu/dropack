@@ -42,36 +42,23 @@ private struct PackageLibraryRow: View {
     @ObservedObject private var localizationPreferences = AppPreferences.shared
     @ObservedObject var package: PackageController
     var entry: PackageLibraryEntry
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
-        HStack(alignment: .center, spacing: 16) {
+        PackageLibraryRowLayout {
             PackageCoverView(package: package, entry: entry)
-                .frame(width: dynamicTypeSize.isAccessibilitySize ? 64 : 80,
-                       height: dynamicTypeSize.isAccessibilitySize ? 64 : 80)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(entry.job.displayTitle)
-                    .font(.headline).foregroundStyle(RelayTheme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(PackageLibraryText.mediaSummary(entry))
-                    .font(.caption).foregroundStyle(RelayTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { metadata }
-                    VStack(alignment: .leading, spacing: 4) { metadata }
-                }
-                .font(.caption)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "chevron.forward")
-                .font(.system(size: 12, weight: .semibold))
+        } title: {
+            Text(entry.job.displayTitle)
+                .foregroundStyle(RelayTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+        } details: {
+            Text(PackageLibraryText.mediaSummary(entry))
                 .foregroundStyle(RelayTheme.secondary)
-                .accessibilityHidden(true)
+                .fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { metadata }
+                VStack(alignment: .leading, spacing: 4) { metadata }
+            }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RelayTheme.surface, in: RoundedRectangle(cornerRadius: 24))
         .contentShape(RoundedRectangle(cornerRadius: 24))
     }
 
@@ -81,6 +68,107 @@ private struct PackageLibraryRow: View {
         if entry.bytes > 0 {
             Text(PackageLibraryText.size(entry)).foregroundStyle(RelayTheme.secondary)
         }
+    }
+}
+
+/// One card, drawn by both a loaded album and its placeholder.
+private struct PackageLibraryRowLayout<Cover: View, Title: View, Details: View>: View {
+    var isPlaceholder = false
+    @ViewBuilder var cover: Cover
+    @ViewBuilder var title: Title
+    @ViewBuilder var details: Details
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let side: CGFloat = dynamicTypeSize.isAccessibilitySize ? 64 : 80
+        HStack(alignment: .center, spacing: 16) {
+            cover.frame(width: side, height: side)
+            VStack(alignment: .leading, spacing: 6) {
+                title.font(.headline)
+                details.font(.caption)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "chevron.forward")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(RelayTheme.secondary)
+                .opacity(isPlaceholder ? 0 : 1)
+                .accessibilityHidden(true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: 24).fill(RelayTheme.surface).skeletonKnown()
+        }
+    }
+}
+
+/// Stands in for the album list until this launch has read it once.
+struct PackageLibrarySkeleton: View {
+    var count: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(0..<min(6, max(1, count)), id: \.self) { _ in
+                PackageLibraryRowLayout(isPlaceholder: true) {
+                    SkeletonBlock(cornerRadius: 16)
+                } title: {
+                    SkeletonLine(fraction: 0.6)
+                } details: {
+                    SkeletonLine(fraction: 0.4)
+                    SkeletonLine(fraction: 0.4)
+                }
+            }
+        }
+        .skeletonRegion()
+        .skeletonAnnouncement()
+        .accessibilityIdentifier("packageLibrarySkeleton")
+    }
+}
+
+/// Title and summary at the top of an album page, loaded or not.
+private struct AlbumHeaderLayout<Title: View, Summary: View>: View {
+    @ViewBuilder var title: Title
+    @ViewBuilder var summary: Summary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            title.font(.title2.weight(.semibold))
+            summary.font(.subheadline).foregroundStyle(RelayTheme.secondary)
+        }
+    }
+}
+
+/// Stands in for an album page while the album is being created from a known
+/// number of chosen files. `title` is set when an existing album is refilled.
+struct AlbumDetailSkeleton: View {
+    var count: Int
+    var title: String?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            AlbumHeaderLayout {
+                if let title {
+                    Text(title).fixedSize(horizontal: false, vertical: true).skeletonKnown()
+                } else {
+                    SkeletonLine(fraction: 0.6)
+                }
+            } summary: {
+                SkeletonLine(fraction: 0.4)
+            }
+            LazyVGrid(columns: ImportGridLayout.columns(dynamicTypeSize: dynamicTypeSize,
+                                                        horizontalSizeClass: horizontalSizeClass), spacing: 8) {
+                // Enough to fill the tallest screen; more would never be seen.
+                ForEach(0..<min(60, max(1, count)), id: \.self) { _ in
+                    SkeletonBlock(cornerRadius: 14).aspectRatio(1, contentMode: .fit)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .skeletonRegion()
+        .skeletonAnnouncement(after: title)
+        .accessibilityIdentifier("albumDetailSkeleton")
     }
 }
 
@@ -147,8 +235,8 @@ struct PackageLibraryDetailView: View {
                         description: Text(L10n.tr("点击右上角添加。")))
                         .accessibilityIdentifier("emptySharedAlbum")
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 160 : horizontalSizeClass == .regular ? 150 : 94,
-                                                      maximum: 180), spacing: 8)], spacing: 8) {
+                LazyVGrid(columns: ImportGridLayout.columns(dynamicTypeSize: dynamicTypeSize,
+                                                            horizontalSizeClass: horizontalSizeClass), spacing: 8) {
                     ForEach(entry.assets) { asset in
                         if isSelecting {
                             Button { toggleSelection(asset.id) } label: {
@@ -232,14 +320,14 @@ struct PackageLibraryDetailView: View {
     }
 
     private func header(_ entry: PackageLibraryEntry) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(entry.job.displayTitle).font(.title2.weight(.semibold))
+        AlbumHeaderLayout {
+            Text(entry.job.displayTitle)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("albumTitle")
+        } summary: {
             Text(AlbumDetailText.summary(media: PackageLibraryText.mediaSummary(entry),
                 dates: entry.assets.compactMap { $0.captureDate ?? $0.manifestItem?.creationDate },
                 senderName: entry.job.album?.senderName))
-                .font(.subheadline).foregroundStyle(RelayTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("albumSummary")
         }

@@ -107,8 +107,11 @@ final class ImportController: ObservableObject {
     /// tiles that were already drawn return; the import grid loads the rest.
     func loadScanThumbnail(_ item: ImportItem) async -> URL? {
         if let folder = scanningFolder { return await receivedThumbnails.load(item: item, folder: folder) }
-        return await receivedThumbnails.cachedURL(for: item)
+        return receivedThumbnails.cachedURL(for: item)
     }
+
+    /// A tile already drawn for this item, without starting any work.
+    func cachedThumbnailURL(for item: ImportItem) -> URL? { receivedThumbnails.cachedURL(for: item) }
 
     /// Chooses which files of a one-time import are saved. Only between runs;
     /// a left-out file stays in the list and can be chosen again later.
